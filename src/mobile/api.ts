@@ -1,31 +1,61 @@
-// 临时 Mock：只用来验证界面能在 iPhone 上运行，数据不保存，也不连接模型
-import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type SettingsView, type State } from '../shared/types'
-
-const members: Member[] = [
-  { id: 'a', name: '测试角色甲', color: '#4f7cff', persona: '', enabled: true, avatar: 0 },
-  { id: 'b', name: '测试角色乙', color: '#22a06b', persona: '', enabled: true, avatar: 1 }
-]
-const state: State = {
-  members,
-  sessions: [{ id: 'demo', name: '预览会话', members: ['a', 'b'], time: Date.now() }],
-  current: 'demo',
-  messages: []
-}
-const settings: SettingsView = { baseUrl: '', models: {}, hasKey: false, custom: [] }
+// 手机版 window.api。设置、密钥、角色、模型列表、连接测试已是真实功能；
+// 聊天回复仍是模拟的，会话和消息不保存
+import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type State, type TestProgress } from '../shared/types'
+import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
+import { linkCheck, listModels, testModels } from './llm'
+import { loadMembers, saveMember } from './members'
 
 const listeners = new Set<(event: ChatEvent) => void>()
+const testListeners = new Set<(p: TestProgress) => void>()
 const emit = (event: ChatEvent) => listeners.forEach(f => f(event))
 const ok = async <T>(data: T): Promise<Result<T>> => ({ ok: true, data })
-const no = async (): Promise<Result<never>> => ({ ok: false, error: '预览模式暂不支持此功能' })
+const no = async (): Promise<Result<never>> => ({ ok: false, error: '手机版暂不支持此功能' })
+const run = async <T>(work: () => Promise<T>): Promise<Result<T>> => {
+  try { return { ok: true, data: await work() } }
+  catch (e) { return { ok: false, error: (e as Error).message } }
+}
 let nextId = 1000
+const started = Date.now()
+
+function state(): State {
+  const members = [...MEMBERS]
+  const ids = members.filter(m => m.enabled && !m.deleted).map(m => m.id).slice(0, 6)
+  return { members, sessions: [{ id: 'demo', name: '预览会话', members: ids, time: started }], current: 'demo', messages: [] }
+}
+
+// 可选的回答角色：启用中且已选模型
+async function soloRoles() {
+  const { models, solo } = await load()
+  const list = MEMBERS.filter(m => m.enabled && !m.deleted && models[m.id])
+  return { current: list.some(m => m.id === solo) ? solo! : list[0]?.id ?? '', options: list.map(m => ({ value: m.id, label: m.name })) }
+}
 
 const api: Api = {
-  store: () => ok(state),
-  // 假的流式回复，用来检查气泡、滚动和键盘
+  get: () => run(getSettings),
+  save: (s, key) => run(() => saveSettings(s, key)),
+  saveCustom: (c, key) => run(() => saveCustom(c, key)),
+  deleteCustom: id => run(() => deleteCustom(id)),
+  listModels: () => run(listModels),
+  test: () => run(() => testModels(p => testListeners.forEach(f => f(p)))),
+  onTestProgress: cb => { testListeners.add(cb); return () => { testListeners.delete(cb) } },
+  soloModels: pick => run(async () => {
+    if (pick !== undefined) await setSolo(pick)
+    return soloRoles()
+  }),
+  linkCheck: normal => run(async () => {
+    const { models } = await load()
+    const id = normal ? (await soloRoles()).current : MEMBERS.find(m => m.enabled && !m.deleted && models[m.id])?.id
+    return linkCheck(id ? models[id] : undefined)
+  }),
+  store: (action, value) => run(async () => {
+    if (action === 'member') await saveMember(value as Member)
+    return state()
+  }),
+  // 假的流式回复，下一步接入真实模型
   send: async text => {
     emit({ type: 'user', id: nextId++, text })
     const id = nextId++
-    const reply = `**预览回复**：收到“${text}”。\n\n- 这是模拟的流式输出\n- 尚未连接模型`
+    const reply = `**预览回复**：收到“${text}”。\n\n聊天功能还没有接入模型，这是模拟回复。`
     emit({ type: 'start', id, from: 'ai' })
     for (let i = 0; i < reply.length; i += 3) {
       await new Promise(r => setTimeout(r, 60))
@@ -35,14 +65,10 @@ const api: Api = {
     return { ok: true, data: undefined }
   },
   onChat: cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
-  onTestProgress: () => () => {},
   theme: () => ok(undefined),
   typing: () => ok(undefined),
   control: () => ok(undefined),
   autoTitle: () => ok(false),
-  linkCheck: () => ok({ state: 'none' as const, detail: '预览模式' }),
-  soloModels: () => ok({ current: 'mock', options: [{ value: 'mock', label: '模拟回复' }] }),
-  get: () => ok(settings),
   search: () => ok([]),
   summary: () => ok(''),
   summaryConfig: () => ok({ on: false, limit: 40, model: '' }),
@@ -51,11 +77,10 @@ const api: Api = {
   prices: () => ok([]),
   usage: () => ok({ limit: 0, total: 0, used: {}, cost: 0, unpriced: 0 }),
   ledger: () => ok({ days: {}, total: { tokens: 0, cost: 0, count: 0, since: '' } }),
-  save: no, saveCustom: no, deleteCustom: no, listModels: no, test: no, addOllama: no,
-  regen: no, vote: no, fork: no, reset: no, exportData: no, importData: no, saveFile: no, showReport: no
+  addOllama: no, regen: no, vote: no, fork: no, reset: no, exportData: no, importData: no, saveFile: no, showReport: no
 }
 
 export async function installMobileApi() {
-  MEMBERS.splice(0, MEMBERS.length, ...members)
+  await loadMembers()
   window.api = api
 }
