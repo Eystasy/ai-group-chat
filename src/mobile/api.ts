@@ -1,4 +1,4 @@
-// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴、工作；
+// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴、工作和用量统计；
 // 会话、消息、角色存 SQLite
 import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
@@ -10,6 +10,7 @@ import { busy, maskSettings, reply, stopChat } from './chat'
 import { search, shareReport, writeReport } from './report'
 import { deliver, newProject, saveOne, writeFiles } from './files'
 import { createWork } from '../main/work'
+import { hooks, openUsage, priceConfig, readLedger, reset, usage } from './usage'
 import { writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
 
@@ -192,14 +193,18 @@ const api: Api = {
     return maskSettings()
   }),
   autoBackup: () => ok({ every: 'off', list: [] }),
-  prices: () => ok([]),
-  usage: () => ok({ limit: 0, total: 0, used: {}, cost: 0, unpriced: 0 }),
-  ledger: () => ok({ days: {}, total: { tokens: 0, cost: 0, count: 0, since: '' } }),
-  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: (path, body) => run(() => saveOne(path, body)),
+  prices: next => run(() => priceConfig(next)),
+  usage: limit => run(() => usage(limit)),
+  ledger: () => run(readLedger),
+  reset: kind => run(() => reset(kind)),
+  addOllama: no, vote: no, exportData: no, importData: no, saveFile: (path, body) => run(() => saveOne(path, body)),
   showReport: () => run(shareReport)
 }
 
 export async function installMobileApi() {
-  db = await openDb(await openDriver(), await initialMembers())
+  const driver = await openDriver()
+  db = await openDb(driver, await initialMembers())
+  await openUsage(driver)
+  hooks.notice = text => emit({ type: 'notice', text })
   window.api = api
 }

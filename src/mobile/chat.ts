@@ -5,6 +5,7 @@ import { content } from '../shared/content'
 import { mask, unmasker } from './mask'
 import { load, readJson, resolve } from './settings'
 import { stream } from './stream'
+import { estimate, overLimit, record } from './usage'
 export const maskSettings = () => readJson('mask', { on: true, words: [] as string[] })
 
 let current: AbortController | undefined
@@ -16,6 +17,7 @@ const blind = new Set<string>() // 本次运行中发现看不了图的模型
 export type Storm = 'idea' | 'turn' | 'report' | 'work'
 
 async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (t: string) => void, ctrl: AbortController, hint: string, storm?: Storm, vision?: boolean, budget = storm === 'report' ? 400_000 : 40_000, prior = ''): Promise<string> {
+  if (await overLimit()) throw new Error('今日用量已到上限，请到设置页调高上限')
   const { baseUrl, apiKey, model } = await resolve(ref)
   const hide = await maskSettings()
   const safe = (t: string) => hide.on ? mask(t, hide.words) : t
@@ -65,7 +67,7 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     })
   ]
 
-  let full = '', buffer = '', raw = '', sse = false, finished = false, cut = false
+  let full = '', buffer = '', raw = '', sse = false, finished = false, cut = false, billed: any
   const out = unmasker(t => { full += t; onDelta(t) })
   let timer: ReturnType<typeof setTimeout>
   const wait = storm === 'report' ? 300_000 : storm === 'work' ? 120_000 : single || pictures ? 60_000 : 30_000
@@ -82,6 +84,7 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
       const message = json.error.message ?? data
       throw new Error(code >= 400 ? `HTTP ${code}：${message}` : message)
     }
+    billed = json.usage ?? json.x_groq?.usage ?? billed
     const delta = json.choices?.[0]?.delta?.content
     if (delta) out.push(delta)
     const reason = json.choices?.[0]?.finish_reason
@@ -114,7 +117,8 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     // 有些接口忽略 stream，直接返回整段 JSON
     if (!sse && !problem) {
       try {
-        const choice = JSON.parse(raw).choices?.[0]
+        const body = JSON.parse(raw), choice = body.choices?.[0]
+        billed = body.usage
         cut = choice?.finish_reason === 'length'
         out.push(choice?.message?.content ?? '')
       } catch { /* 下面按无内容处理 */ }
@@ -125,6 +129,12 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     clearTimeout(timer!)
     ctrl.signal.removeEventListener('abort', stop)
     out.flush()
+  }
+  // 只要收到了内容就记账；接口没返回用量时按字数估算
+  if (full) {
+    const sent = messages.map(m => typeof m.content === 'string' ? m.content : m.content.map((p: any) => p.text ?? '').join('')).join('')
+    const total = billed?.total_tokens
+    await record(memberOf(from)?.id ?? from, total || estimate(sent) + estimate(full), !total, model)
   }
   // 工作模式半截的回答会变成残缺文件，接口报错就交给下一位
   if (storm === 'work' && problem && !finished) throw new Error(problem.message.split(apiKey).join('***'))
