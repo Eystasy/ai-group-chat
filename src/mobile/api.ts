@@ -1,4 +1,4 @@
-// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴、工作和用量统计；
+// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴、工作、投票和用量统计；
 // 会话、消息、角色存 SQLite
 import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
@@ -15,6 +15,7 @@ import { createWork } from '../main/work'
 import { hooks, openUsage, priceConfig, readLedger, reset, usage } from './usage'
 import { readJson, writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
+import * as ballot from '../shared/vote'
 import { CUT, draft, recover } from './draft'
 
 const listeners = new Set<(event: ChatEvent) => void>()
@@ -83,8 +84,55 @@ const from = (who: keyof typeof paused) => (e: ChatEvent) => {
 const chat = createScheduler({ speak, abort: stopChat, members, save, emit: from('chat'), search, report: writeReport })
 // 工作模式与桌面版是同一份代码
 const work = createWork({ speak, abort: stopChat, members, save, emit: from('work'), project: newProject, write: writeFiles, deliver })
+// 投票：成员逐个表态，结果作为一条消息存入会话
+let voting: { cancel: boolean } | undefined
+let hides = 0 // 切到后台的次数，用来判断某一票是不是被后台打断的
+const notVoting = () => { if (voting) throw new Error('投票进行中，请稍候') }
+const cancelVote = () => { if (voting) { voting.cancel = true; stopChat() } }
+async function vote(q: string, list: string[]) {
+  notVoting()
+  const line = (s: string) => String(s).replace(/\s+/g, ' ').trim()
+  const question = line(q), options = list.map(line).filter(Boolean)
+  if (!question || options.length < 2 || options.length > 4) throw new Error('请填写问题和 2～4 个方案')
+  // 在第一个 await 之前占位，避免连点发起两次
+  const job = voting = { cancel: false }, session = db.session()
+  const gone = () => job.cancel || db.session() !== session
+  try {
+    chat.control('interrupt')
+    await stopAndWait()
+    await saves
+    const history = await db.messages(session)
+    const ids = await members()
+    if (!ids.length) throw new Error('还没有成员选择模型')
+    const ballots: ballot.Ballot[] = []
+    for (const id of ids) {
+      const name = MEMBERS.find(m => m.id === id)!.name
+      let result: ballot.Ballot = { name, reason: '' }
+      // 被切后台打断的票，回到前台后重投，最多 2 次
+      for (let n = 0; n < 3 && !gone(); n++) {
+        const before = hides
+        emit({ type: 'notice', text: `${name}正在投票…（${ballots.length + 1}/${ids.length}）` })
+        try {
+          const text = await reply(id, history, () => {}, t => emit({ type: 'notice', text: t }), ballot.ask(question, options), 'turn')
+          result = ballot.read(name, text, options)
+        } catch (e) { result = { name, reason: (e as Error).message.slice(0, 60) } }
+        if (result.pick !== undefined || hides === before) break
+        while (document.hidden && !gone()) await new Promise(r => setTimeout(r, 500))
+      }
+      if (gone()) throw new Error('投票已取消')
+      ballots.push(result)
+    }
+    if (!ballots.some(b => b.pick !== undefined)) throw new Error(`没有收到有效投票：${ballots[0]?.reason ?? ''}`)
+    const text = ballot.format(question, options, ballots)
+    await db.add('vote', text, [], session)
+    chat.load(await db.messages(session))
+    return { text, time: Date.now() }
+  } finally { voting = undefined }
+}
+
 // 切到后台：先存草稿；群聊和工作模式暂停，回来后由用户点“继续”。正在说的这条不打断
 function leave() {
+  hides++
   void draft.flush()
   const who = work.active() ? 'work' : 'chat'
   if (paused[who]) return
@@ -135,7 +183,7 @@ async function soloRoles() {
 }
 
 // 导入前停掉所有正在进行的生成
-const halt = async () => { chat.control('clear'); work.reset(); loaded = ''; await stopAndWait(); await saves }
+const halt = async () => { cancelVote(); chat.control('clear'); work.reset(); loaded = ''; await stopAndWait(); await saves }
 const backupNow = () => autoBackup(driver).catch(e => emit({ type: 'notice', text: `自动备份失败：${(e as Error).message}` }))
 
 const api: Api = {
@@ -160,7 +208,7 @@ const api: Api = {
     // 离开当前会话前停掉正在生成的回复
     // 清掉调度器，避免旧会话的发言或汇报落到新会话里
     const leaving = action === 'new' || action === 'undo' || action === 'open' && v !== db.session() || action === 'remove' && v.includes(db.session())
-    if (leaving) { chat.control('clear'); work.reset(); loaded = ''; await stopAndWait() }
+    if (leaving) { cancelVote(); chat.control('clear'); work.reset(); loaded = ''; await stopAndWait() }
     await saves
     if (action === 'new') await db.create()
     else if (action === 'open') await db.open(v)
@@ -172,6 +220,7 @@ const api: Api = {
     return sync()
   })),
   send: (text, minutes, storm, host, files) => run(async () => {
+    notVoting()
     if (host === 'normal') {
       if (soloActive) throw new Error('上一条回复还没结束')
       if (chat.storming()) throw new Error('讨论进行中，结束后再用常规模式')
@@ -188,6 +237,7 @@ const api: Api = {
     chat.send(text, minutes, !!storm, host && !style ? host : undefined, files, style)
   }),
   regen: (from, old, style, later = 0) => run(async () => {
+    notVoting()
     idle()
     chat.control('pause')
     if (busy()) await stopAndWait()
@@ -206,13 +256,18 @@ const api: Api = {
     chat.replace(from, old, text, later)
     return text
   }),
-  fork: (from, text, later) => run(() => locked(async () => { idle(); chat.control('interrupt'); await stopAndWait(); await saves; await db.fork(from, text, later); await sync() })),
+  fork: (from, text, later) => run(() => locked(async () => { notVoting(); idle(); chat.control('interrupt'); await stopAndWait(); await saves; await db.fork(from, text, later); await sync() })),
   autoTitle: id => run(() => locked(() => db.autoTitle(id))),
   search: q => run(() => db.search(q)),
   onChat: cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
   theme: () => ok(undefined),
   typing: v => run(async () => chat.setTyping(!!v)),
   control: cmd => run(async () => {
+    if (voting) {
+      if (cmd === 'resume') return
+      if (cmd === 'interrupt') return cancelVote()
+      if (cmd === 'clear') cancelVote()
+    }
     if (cmd === 'clear') return locked(async () => { chat.control('clear'); work.reset(); await stopAndWait(); await saves; await db.clear() })
     // 常规模式的中断只停当前回复
     if (cmd === 'interrupt' && soloActive) return void stopChat()
@@ -245,7 +300,7 @@ const api: Api = {
   usage: limit => run(() => usage(limit)),
   ledger: () => run(readLedger),
   reset: kind => run(() => reset(kind)),
-  addOllama: no, vote: no, saveFile: (path, body) => run(() => saveOne(path, body)),
+  addOllama: no, vote: (q, options) => run(() => vote(q, options)), saveFile: (path, body) => run(() => saveOne(path, body)),
   showReport: () => run(shareReport)
 }
 
