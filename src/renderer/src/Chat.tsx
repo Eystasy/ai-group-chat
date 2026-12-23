@@ -302,7 +302,7 @@ export default function Chat({ session, title, members, initial, onSent, onSetti
             {joined.map(m => <button key={m.id} onClick={() => change(input + m.name + ' ')}>{m.name}</button>)}
           </div>
         )}
-        <textarea ref={box} rows={1} value={input} placeholder="说点什么… Enter 发送，Shift+Enter 换行"
+        <textarea ref={box} rows={1} value={input} placeholder={matchMedia('(pointer: coarse)').matches ? '说点什么…' : '说点什么… Enter 发送，Shift+Enter 换行'}
           onChange={e => change(e.target.value)}
           onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void add(e.clipboardData.files) } }}
           onKeyDown={e => {

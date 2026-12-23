@@ -17,7 +17,7 @@ export async function xlsxText(data: ArrayBuffer) {
     const target = rels.get(attr(tag, 'r:id')) ?? ''
     const xml = await read(target.startsWith('/') ? target.slice(1) : 'xl/' + target)
     const rows: string[] = []
-    for (const [, row] of xml.matchAll(/<row\b[^>]*?(?<!\/)>([\s\S]*?)<\/row>/g)) {
+    for (const [, row] of xml.matchAll(/<row\b(?:[^>]*[^>\/])?>([\s\S]*?)<\/row>/g)) {
       const cells: string[] = []
       for (const [, head, body = ''] of row.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         const col = [...(attr(head, 'r').match(/^[A-Z]+/)?.[0] ?? '')].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0)
@@ -37,8 +37,8 @@ export async function docText(ext: string, data: ArrayBuffer): Promise<string> {
     const mammoth = (await import('mammoth')).default
     return (await mammoth.extractRawText({ arrayBuffer: data })).value
   }
-  const pdf = await import('pdfjs-dist')
-  pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
+  const pdf = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?worker&url')).default
   const task = pdf.getDocument({ data: new Uint8Array(data), isEvalSupported: false })
   try {
     const doc = await task.promise, pages: string[] = []

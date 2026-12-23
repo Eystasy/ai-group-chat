@@ -2,12 +2,15 @@ import { memo, type ReactNode } from 'react'
 
 // 轻量 Markdown：标题、列表、引用、表格、分割线、粗体/斜体/删除线/行内代码/链接。
 // 全部生成 React 元素，不用 innerHTML，所以不会执行模型输出里的 HTML。
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w]))|(~~[^~\n]+?~~)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(https?:\/\/[^\s<>()，。！？、）]+)/g
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(\*[^*\s][^*\n]*?\*|_[^_\s][^_\n]*?_(?![\w]))|(~~[^~\n]+?~~)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(https?:\/\/[^\s<>()，。！？、）]+)/g
 
 function inline(text: string, key = ''): ReactNode[] {
   const out: ReactNode[] = []
   let last = 0, n = 0
-  for (const m of text.matchAll(INLINE)) {
+  // iOS 15.5 不支持正则后行断言，改为匹配后检查前一个字符
+  const re = new RegExp(INLINE)
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[3]?.startsWith('_') && /\w/.test(text[m.index - 1] ?? '')) { re.lastIndex = m.index + 1; continue }
     const i = m.index!, k = key + n++
     if (i > last) out.push(text.slice(last, i))
     const t = m[0]

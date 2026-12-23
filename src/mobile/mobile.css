@@ -1,0 +1,55 @@
+/* 所有规则以 .m 开头，优先级高于桌面样式。不用 CSS 嵌套（iOS 15.5 不支持） */
+.m { --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px); -webkit-text-size-adjust: 100%; }
+.m body { overflow: hidden; overscroll-behavior: none; }
+.m .titlebar, .m aside button.fold, .m .resizer, .m kbd, .m .session-tip { display: none; }
+.m .shell { height: 100vh; height: 100dvh; padding-top: var(--top); box-sizing: border-box; }
+.m .pane { width: 100%; }
+/* 小于 16px 的输入框，聚焦时 iOS 会自动放大页面 */
+.m input, .m textarea, .m select, .m header select { font-size: 16px; }
+
+/* 抽屉 */
+.m aside { position: fixed; top: 0; bottom: 0; left: 0; z-index: 50; width: min(82vw, 320px) !important; padding: var(--top) 0 var(--bottom); background: var(--side); transform: translateX(-105%); transition: transform .22s; visibility: hidden; }
+.m.m-open aside { transform: none; visibility: visible; box-shadow: 0 0 32px #0005; }
+.m .m-mask { position: fixed; inset: 0; z-index: 45; background: #0006; display: none; }
+.m.m-open .m-mask { display: block; }
+.m .m-menu { position: fixed; top: calc(var(--top) + 8px); left: 8px; z-index: 40; width: 40px; height: 40px; padding: 0; border: 0; background: none; font-size: 22px; }
+.m .row-tools { display: flex; }
+.m aside .row .name { min-height: 42px; font-size: 15px; }
+.m aside .row-tools button { min-height: 42px; min-width: 38px; }
+.m .row > input { display: none; }
+
+/* 顶栏 */
+.m header { padding: 8px 8px !important; gap: 6px; }
+.m header button, .m header .pill { padding: 0 8px; gap: 4px; }
+.m header h1 { flex: 1 0 100%; padding-left: 44px; box-sizing: border-box; line-height: 40px; }
+.m header .faces { display: none; }
+.m header select, .m header button, .m header .pill { height: 34px; }
+.m header select.solo { max-width: 28vw; }
+.m .menu { position: fixed; top: calc(var(--top) + 100px); left: 12px; right: 12px; width: auto; max-height: 60vh; }
+.m .settings-head { padding-left: 40px; }
+
+/* 消息 */
+.m .messages { padding: 12px 10px; }
+.m .msg { gap: 8px; }
+.m .msg .avatar, .m .msg .solo-face { width: 30px; height: 30px; }
+.m .body { max-width: calc(100% - 44px); }
+.m .msg:not(.mine) .body { margin-right: 0; }
+.m .copy { visibility: visible; }
+.m .bar button { width: 34px; height: 34px; }
+
+/* 输入区 */
+.m .composer { margin: 4px 8px 0; padding: 6px 8px; }
+.m .composer textarea { min-height: 36px; max-height: 120px; }
+.m .tools { flex-wrap: nowrap; gap: 2px; }
+.m .tools > button:not(.primary), .m .tools .emoji > button { display: inline-flex; justify-content: center; align-items: center; width: 40px; height: 40px; padding: 0; font-size: 0; }
+.m .tools > button:not(.primary) svg, .m .tools .emoji > button svg { width: 21px; height: 21px; margin: 0; }
+.m .tools > button.primary { flex: none; height: 40px; white-space: nowrap; }
+.m .emoji { position: static; }
+.m .emoji .panel { position: fixed; left: 8px; right: 8px; bottom: calc(var(--bottom) + 130px); width: auto; }
+.m .statusbar { height: auto; min-height: 36px; padding: 2px 14px var(--bottom); gap: 8px; }
+.m .status, .m .quick { padding: 0 12px; margin: 0; }
+.m .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* 设置页 */
+.m .settings { padding: 0 12px calc(var(--bottom) + 24px); }
+.m .custom li { flex-wrap: wrap; }
