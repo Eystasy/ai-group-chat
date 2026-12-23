@@ -94,7 +94,7 @@ export function createWork({ speak, abort, members, emit, save, deliver, project
   function missing() {
     const names = new Set([...have.keys()].map(p => p.split('/').pop()))
     const refs = [...have].filter(([p]) => /\.(bat|cmd|sh|ps1|html)$/i.test(p))
-      .flatMap(([, body]) => body.match(/(?<![:\/\w.-])[\w.\\\/-]+\.(?:py|js|css)\b/g) ?? [])
+      .flatMap(([, body]) => Array.from(body.matchAll(/(?:^|[^:\/\w.-])([\w.\\\/-]+\.(?:py|js|css))\b/g), m => m[1]))
     return [...new Set(refs.filter(r => !names.has(r.split(/[\\/]/).pop())))]
   }
 
