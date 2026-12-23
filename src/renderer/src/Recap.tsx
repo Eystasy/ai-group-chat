@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Card from './Card'
 
 export default function Recap({ options, label }: { options: string[]; label: (v: string) => string }) {
   const [cfg, setCfg] = useState<{ on: boolean; limit: number; model: string }>()
@@ -6,8 +7,7 @@ export default function Recap({ options, label }: { options: string[]; label: (v
   useEffect(() => { void window.api.summaryConfig().then(r => r.ok ? setCfg(r.data) : setNote(r.error)) }, [])
   if (!cfg) return <p>{note}</p>
   return (
-    <section className="custom">
-      <strong>上下文滚动摘要</strong>
+    <Card title="上下文滚动摘要">
       <label className="chip"><input type="checkbox" checked={cfg.on} onChange={e => setCfg({ ...cfg, on: e.target.checked })} />启用</label>
       <label>未摘要消息超过多少条时压缩
         <input type="number" min={11} value={cfg.limit} onChange={e => setCfg({ ...cfg, limit: Number(e.target.value) })} /></label>
@@ -21,6 +21,6 @@ export default function Recap({ options, label }: { options: string[]; label: (v
         setNote(r.ok ? '已保存' : r.error)
       })}>保存摘要设置</button></div>
       <p aria-live="polite">{note}</p>
-    </section>
+    </Card>
   )
 }

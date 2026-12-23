@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, shell, dialog, Tray, nativeImage } from 'electron'
 import { exportData, importData } from './backup'
 import { autoBackup, folder, listBackups } from './autobackup'
 import { recap } from './summary'
@@ -11,15 +11,45 @@ import { createWork } from './work'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createScheduler } from './scheduler'
-import { getSettings, saveSettings, saveCustom, deleteCustom, load, store, addOllama } from './settings'
+import { getSettings, saveSettings, saveCustom, deleteCustom, load, store, addOllama, resolve } from './settings'
 import { mask } from './mask'
 import * as ballot from '../shared/vote'
 import { listModels, testModels } from './llm'
 import { hooks, sendChat, stopChat } from './chat'
-import { usage } from './usage'
+import { resetToday, usage } from './usage'
+import { autoTitle } from './title'
+import { clearLedger, openLedger, readLedger, setPrices } from './ledger'
+import { defaultPrice } from '../shared/prices'
 import appIcon from '../../build/icon.png?asset'
 
 let win: BrowserWindow
+let tray: Tray // 保持引用，避免托盘图标被回收
+let quitting = false
+
+// 只允许运行一个实例；再次启动时唤出已打开的窗口
+if (!app.requestSingleInstanceLock()) app.exit(0)
+
+function showWindow() {
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+app.on('second-instance', showWindow)
+app.on('before-quit', () => { quitting = true })
+
+// 关闭窗口只是收到托盘，对话在后台继续；最小化仍停在任务栏
+function createTray() {
+  const size = process.platform === 'darwin' ? 18 : 32
+  tray = new Tray(nativeImage.createFromPath(appIcon).resize({ width: size, height: size }))
+  tray.setToolTip('AI群聊')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开软件', click: showWindow },
+    { type: 'separator' },
+    { label: '退出', click: () => app.quit() }
+  ]))
+  tray.on('click', showWindow)
+}
 
 function handle(channel: string, fn: (...args: any[]) => Promise<unknown>) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -30,7 +60,11 @@ function handle(channel: string, fn: (...args: any[]) => Promise<unknown>) {
 }
 
 // 标题栏颜色跟随软件主题
-const overlay = (dark: boolean) => ({ color: dark ? '#111726' : '#f7f8fa', symbolColor: dark ? '#e6e6e6' : '#1d2a26', height: 31 })
+// dim：弹窗打开时用。系统画的三个按钮盖不到网页遮罩，这里按遮罩（40% 黑）算出同样的深色
+const overlay = (dark: boolean, dim = false) => ({
+  color: dim ? (dark ? '#0a0e17' : '#949596') : (dark ? '#111726' : '#f7f8fa'),
+  symbolColor: dim ? (dark ? '#8a8a8a' : '#111917') : (dark ? '#e6e6e6' : '#1d2a26'), height: 31
+})
 
 function createWindow() {
   win = new BrowserWindow({
@@ -39,7 +73,17 @@ function createWindow() {
     webPreferences: { preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.on('close', e => {
+    if (quitting) return
+    e.preventDefault()
+    win.hide()
+  })
+  // Windows 关机或注销时不拦截
+  win.on('query-session-end', () => { quitting = true })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url) // 聊天里的链接交给系统浏览器
+    return { action: 'deny' }
+  })
   win.webContents.on('will-navigate', (e, url) => {
     if (url !== win.webContents.getURL()) e.preventDefault()
   })
@@ -55,9 +99,9 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  handle('app:theme', async dark => {
+  handle('app:theme', async (dark, dim) => {
     nativeTheme.themeSource = dark ? 'dark' : 'light'
-    if (process.platform !== 'darwin') win.setTitleBarOverlay(overlay(!!dark))
+    if (process.platform !== 'darwin') win.setTitleBarOverlay(overlay(!!dark, !!dim))
   })
   handle('settings:get', getSettings)
   handle('settings:save', (s: Settings, key?: string) => saveSettings(s, key))
@@ -68,6 +112,9 @@ app.whenReady().then(() => {
     testModels(p => { if (!win.isDestroyed()) win.webContents.send('settings:test-progress', p) }))
   const db = openDb(join(app.getPath('userData'), 'chat.db'))
   let loaded = ''
+  openLedger(db.raw, usage().models)
+  const syncPrices = async () => setPrices((await load()).prices)
+  void syncPrices()
   let lastReport = ''
   const chat = createScheduler({
     search: async q => {
@@ -157,6 +204,22 @@ app.whenReady().then(() => {
     if (pick !== undefined) await store({ ...await load(), solo: String(pick) })
     return soloRoles()
   })
+  // 查一次模型列表来确认连接，不消耗对话额度
+  handle('link:check', async (normal: boolean) => {
+    const { models } = await load()
+    const id = normal ? (await soloRoles()).current : db.active().find(i => models[i])
+    if (!id || !models[id]) return { state: 'none', detail: '还没有给成员选择模型' }
+    let target: Awaited<ReturnType<typeof resolve>>
+    try { target = await resolve(models[id]) }
+    catch (e) { return { state: 'none', detail: (e as Error).message } }
+    try {
+      const res = await net.fetch(target.baseUrl + '/models', {
+        headers: target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}, signal: AbortSignal.timeout(8_000) })
+      if (res.ok) return { state: 'ok', detail: target.label }
+      if (res.status === 404 || res.status === 405) return { state: 'ready', detail: '接口不支持预检，发送消息后确认' }
+      return { state: 'fail', detail: res.status === 401 || res.status === 403 ? '密钥错误或无权限' : `HTTP ${res.status}` }
+    } catch (e) { return { state: 'fail', detail: (e as Error).name === 'TimeoutError' ? '连接超时' : (e as Error).message } }
+  })
   handle('chat:send', async (text, minutes, storm, host, files) => {
     notVoting()
     if (host === 'normal') {
@@ -234,10 +297,11 @@ app.whenReady().then(() => {
     // 只接受备份目录里列出的文件名
     if (name && !listBackups().includes(name)) throw new Error('找不到这份备份')
     const r = await importData(win, db.raw, String(password), () => { work.reset(); stopChat(); chat.control('clear') }, name ? join(folder(), name) : '')
-    if (r) { db.refresh(); loaded = '' }
+    if (r) { db.refresh(); loaded = ''; await syncPrices() }
     return r
   })
   hooks.notice = text => { if (!win.isDestroyed()) win.webContents.send('chat:event', { type: 'notice', text }) }
+  hooks.link = (ok, detail) => { if (!win.isDestroyed()) win.webContents.send('chat:event', { type: 'link', ok, detail }) }
   // 只有普通聊天会用到摘要；重新生成时历史较短，不改已有摘要
   let redoing = false
   hooks.recap = async (history, model, signal) => redoing ? undefined : recap(db, history, model, signal, hooks.notice)
@@ -262,7 +326,57 @@ app.whenReady().then(() => {
     if (v) await store({ ...await load(), mask: { on: !!v.on, words: [...new Set<string>(v.words.map((w: string) => String(w).trim()).filter((w: string) => w.length > 1))] } })
     return (await load()).mask ?? { on: true, words: [] }
   })
-  handle('app:usage', async limit => usage(limit))
+  handle('app:usage', async limit => {
+    const data = usage(limit), { prices = {} } = await load()
+    let cost = 0, unpriced = 0
+    for (const [model, tokens] of Object.entries(data.models)) {
+      const price = prices[model] ?? defaultPrice(model)
+      if (price !== undefined) cost += tokens * price / 1e6
+      else unpriced += tokens
+    }
+    return { limit: data.limit, total: data.total, used: data.used, cost, unpriced }
+  })
+  // 在用的模型和单价；传入 null 表示恢复默认价
+  handle('price:config', async (next?: Record<string, number | null>) => {
+    let s = await load()
+    if (next) {
+      const prices = { ...s.prices }
+      for (const [model, v] of Object.entries(next)) {
+        if (v === null) delete prices[model]
+        else if (Number.isFinite(v) && v >= 0) prices[model] = v
+      }
+      await store(s = { ...s, prices })
+      setPrices(prices)
+    }
+    const use = new Map<string, Set<string>>()
+    const add = (ref: string | undefined, who: string) => {
+      if (!ref) return
+      const model = ref.startsWith('custom:') ? s.custom.find(c => 'custom:' + c.id === ref)?.model : ref
+      if (model) use.set(model, (use.get(model) ?? new Set()).add(who))
+    }
+    for (const m of MEMBERS.filter(m => m.enabled && !m.deleted)) { add(s.models[m.id], m.name); add(s.backups?.[m.id], m.name + '（备用）') }
+    add(s.summary?.model, '摘要')
+    for (const model of Object.keys(usage().models)) if (!use.has(model)) use.set(model, new Set(['今日用过']))
+    return [...use].map(([model, who]) => ({ model, used: [...who].join('、'), price: s.prices?.[model] ?? null, base: defaultPrice(model) ?? null }))
+  })
+  handle('ledger:get', async () => readLedger())
+  // 所有重置都先经过系统确认框，默认按钮是“取消”
+  handle('usage:reset', async (kind: 'today' | 'bill' | 'prices' | 'total') => {
+    const [message, detail] = {
+      today: ['重置今日 Token 统计？', '今日用量和费用归零并重新统计，每日上限的计数也重新开始。日历和累计记录不受影响。'],
+      bill: ['重置今日计费数据？', '今日费用归零并重新计费，Token 用量保留。日历和累计记录不受影响。'],
+      prices: ['恢复默认计费设置？', '所有自定义单价将被清除，改用默认价。'],
+      total: ['重置累计记录？', '一年内每天的用量和费用（含日历数据）将被永久删除，无法撤销。']
+    }[kind]
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', message, detail, buttons: ['取消', '确认重置'], defaultId: 0, cancelId: 0 })
+    if (response !== 1) return false
+    if (kind === 'today') resetToday('all')
+    else if (kind === 'bill') resetToday('bill')
+    else if (kind === 'total') clearLedger()
+    else { await store({ ...await load(), prices: {} }); setPrices({}) }
+    return true
+  })
+  handle('chat:title', async (id: string) => autoTitle(db.raw, String(id)))
   handle('chat:fork', async (from: string, text: string, later: number) => {
     if (work.active() || chat.storming()) throw new Error('讨论或任务进行中，结束后再分叉')
     db.fork(from, text, later)
@@ -272,6 +386,7 @@ app.whenReady().then(() => {
     else if (action === 'open') db.open(v)
     else if (action === 'rename') db.rename(v.id, String(v.name))
     else if (action === 'remove') db.remove(v)
+    else if (action === 'undo') db.undo()
     else if (action === 'toggle') db.toggle(v)
     else if (action === 'member') db.saveMember(v)
     const state = db.state()
@@ -281,5 +396,6 @@ app.whenReady().then(() => {
   })
   handle('chat:typing', async v => chat.setTyping(!!v))
   createWindow()
+  createTray()
 })
 app.on('window-all-closed', () => app.quit())

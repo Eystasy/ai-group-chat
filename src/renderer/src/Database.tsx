@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Card from './Card'
 
 export default function Database() {
   const [password, setPassword] = useState('')
@@ -24,8 +25,7 @@ export default function Database() {
     location.reload()
   }
   return (
-    <section className="custom">
-      <strong>数据库</strong>
+    <Card title="数据库">
       <p>导出聊天记录、角色、模型、API Key 和相关设置为 .db 文件。</p>
       <label>密钥保护密码（不填则不导出、不导入密钥）
         <input type="password" value={password} onChange={e => setPassword(e.target.value)} />
@@ -40,6 +40,6 @@ export default function Database() {
         </select></label>
       <ul>{auto.list.map(f => <li key={f}><span>{f}</span><button onClick={() => restore(f)}>导入</button></li>)}</ul>
       <p aria-live="polite">{note}</p>
-    </section>
+    </Card>
   )
 }

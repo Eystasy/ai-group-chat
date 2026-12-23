@@ -36,7 +36,7 @@ export async function recap(db: Store, history: ChatMessage[], speaker: string, 
     const text = unmask(String(body.choices?.[0]?.message?.content ?? '').trim())
     if (!text) throw new Error('没有返回内容')
     const tokens = body.usage?.total_tokens
-    const warn = record('summary', tokens || estimate(ask + text), !tokens)
+    const warn = record('summary', tokens || estimate(ask + text), !tokens, name)
     if (warn) notice(warn)
     saved = { text, count, mark: mark(history[count - 1]) }
     db.setSummary(id, saved)

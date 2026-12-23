@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Api } from '../shared/types'
 
 const api: Api = {
+  prices: next => ipcRenderer.invoke('price:config', next),
+  linkCheck: normal => ipcRenderer.invoke('link:check', normal),
   store: (action, value) => ipcRenderer.invoke('store', action, value),
   saveCustom: (c, key) => ipcRenderer.invoke('custom:save', c, key),
   deleteCustom: id => ipcRenderer.invoke('custom:delete', id),
@@ -11,13 +13,16 @@ const api: Api = {
   summary: () => ipcRenderer.invoke('summary:get'),
   search: q => ipcRenderer.invoke('search', q),
   autoBackup: every => ipcRenderer.invoke('backup:auto', every),
-  theme: dark => ipcRenderer.invoke('app:theme', dark),
+  theme: (dark, dim) => ipcRenderer.invoke('app:theme', dark, dim),
   exportData: (password, ui) => ipcRenderer.invoke('data:export', password, ui),
   importData: (password, name) => ipcRenderer.invoke('data:import', password, name),
   addOllama: () => ipcRenderer.invoke('ollama:add'),
   maskConfig: v => ipcRenderer.invoke('mask:config', v),
   vote: (q, options) => ipcRenderer.invoke('chat:vote', q, options),
   soloModels: pick => ipcRenderer.invoke('solo:models', pick),
+  autoTitle: id => ipcRenderer.invoke('chat:title', id),
+  ledger: () => ipcRenderer.invoke('ledger:get'),
+  reset: kind => ipcRenderer.invoke('usage:reset', kind),
   usage: limit => ipcRenderer.invoke('app:usage', limit),
   fork: (from, text, later) => ipcRenderer.invoke('chat:fork', from, text, later),
   saveFile: (path, body) => ipcRenderer.invoke('file:save', path, body),

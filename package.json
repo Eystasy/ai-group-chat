@@ -1,9 +1,7 @@
 {
   "name": "ai-group-chat",
   "productName": "AI群聊",
-  "version": "0.1.0",
-  "description": "多个 AI 角色群聊协作的桌面应用",
-  "license": "MIT",
+  "version": "1.0.0",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
@@ -52,5 +50,7 @@
       ],
       "language": "2052"
     }
-  }
+  },
+  "license": "MIT",
+  "description": "多个 AI 角色群聊协作的桌面应用"
 }

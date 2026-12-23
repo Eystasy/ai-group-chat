@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { MEMBERS, type Custom, type Settings, type SettingsView } from '../shared/types'
 
-type Stored = Settings & { summary?: { on: boolean; limit: number; model: string }; auto?: 'off' | 'day' | 'week'; mask?: { on: boolean; words: string[] }; key?: string; custom: (Custom & { key: string })[] }
+type Stored = Settings & { prices?: Record<string, number>; summary?: { on: boolean; limit: number; model: string }; auto?: 'off' | 'day' | 'week'; mask?: { on: boolean; words: string[] }; key?: string; custom: (Custom & { key: string })[] }
 const file = () => join(app.getPath('userData'), 'settings.json')
 
 export async function load(): Promise<Stored> {

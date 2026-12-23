@@ -56,7 +56,7 @@ export async function importData(win: BrowserWindow, db: DatabaseSync, password:
     const theirs = JSON.parse(value('settings')), mine = await load()
     // 密钥先全部解开、换成本机加密，密码不对就什么都不改；不填密码则跳过密钥
     const local = (k: string) => k && password ? encrypt(unseal(k, password)) : ''
-    const incoming = { ...theirs, baseUrl: theirs.baseUrl ? checkUrl(theirs.baseUrl) : '', key: local(theirs.key),
+    const incoming = { ...theirs, baseUrl: checkUrl(theirs.baseUrl), key: local(theirs.key),
       custom: (theirs.custom ?? []).map((c: any) => ({ ...c, baseUrl: checkUrl(c.baseUrl), key: local(c.key) })) }
     before()
     if (replace) db.prepare('VACUUM INTO ?').run(join(app.getPath('userData'), `导入前备份-${stamp()}.db`))

@@ -47,17 +47,27 @@ export function openDb(path: string) {
     const ids = MEMBERS.filter(m => m.enabled).slice(0, 6).map(m => m.id)
     run('INSERT INTO sessions VALUES(?,?,?,?)', current, '新会话', JSON.stringify(ids), Date.now())
   }
-  const sessions = () => all('SELECT id,name,members FROM sessions ORDER BY MAX(created, COALESCE((SELECT MAX(time) FROM messages WHERE session=sessions.id), 0)) DESC')
-    .map(s => ({ id: s.id as string, name: s.name as string, members: JSON.parse(s.members) as string[] }))
+  const sessions = () => all('SELECT id,name,members,MAX(created, COALESCE((SELECT MAX(time) FROM messages WHERE session=sessions.id), 0)) AS time FROM sessions ORDER BY time DESC')
+    .map(s => ({ id: s.id as string, name: s.name as string, members: JSON.parse(s.members) as string[], time: s.time as number }))
+
+  // 没有任何消息的会话不保留（当前正在看的除外）
+  function prune() {
+    run('DELETE FROM sessions WHERE id<>? AND NOT EXISTS(SELECT 1 FROM messages WHERE session=sessions.id)', current)
+    run('DELETE FROM summaries WHERE session NOT IN (SELECT id FROM sessions)')
+  }
+  // 最近一次删除的内容，用于撤销
+  let trash: { current: string; rows: [string, any[]][] } | undefined
 
   loadMembers()
   if (!MEMBERS.length) PRESETS.forEach(saveMember)
   ;[...MEMBERS].filter(m => m.avatar === undefined).forEach(saveMember)
   if (sessions().length) current = sessions()[0].id
   else create()
+  prune()
 
   return {
-    saveMember, create,
+    saveMember,
+    create() { create(); prune() },
     session: () => current,
     summary: (id: string) => db.prepare('SELECT text,count,mark FROM summaries WHERE session=?').get(id) as { text: string; count: number; mark: string } | undefined,
     setSummary(id: string, s: { text: string; count: number; mark: string }) {
@@ -75,13 +85,25 @@ export function openDb(path: string) {
     },
     raw: db,
     refresh() { loadMembers(); if (!MEMBERS.length) PRESETS.forEach(saveMember); if (!sessions().some(s => s.id === current)) { if (sessions().length) current = sessions()[0].id; else create() } },
-    open(id: string) { if (sessions().some(s => s.id === id)) current = id },
+    open(id: string) { if (sessions().some(s => s.id === id)) { current = id; prune() } },
     rename(id: string, name: string) { if (name.trim()) run('UPDATE sessions SET name=? WHERE id=?', name.trim(), id) },
-    remove(id: string) {
-      run('DELETE FROM messages WHERE session=?', id)
-      run('DELETE FROM summaries WHERE session=?', id)
-      run('DELETE FROM sessions WHERE id=?', id)
-      if (id === current) { const next = sessions()[0]; if (next) current = next.id; else create() }
+    remove(ids: string[]) {
+      const marks = ids.map(() => '?').join(',')
+      trash = { current, rows: ([['sessions', 'id'], ['messages', 'session'], ['summaries', 'session']] as const)
+        .map(([table, key]) => [table, all(`SELECT * FROM ${table} WHERE ${key} IN (${marks})`, ...ids)]) }
+      for (const [table, key] of [['messages', 'session'], ['summaries', 'session'], ['sessions', 'id']])
+        run(`DELETE FROM ${table} WHERE ${key} IN (${marks})`, ...ids)
+      if (ids.includes(current)) { const next = sessions()[0]; if (next) current = next.id; else create() }
+    },
+    undo() {
+      if (!trash) return
+      for (const [table, rows] of trash.rows) for (const row of rows) {
+        const keys = Object.keys(row)
+        run(`INSERT OR IGNORE INTO ${table}(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`, ...keys.map(k => row[k]))
+      }
+      if (sessions().some(s => s.id === trash!.current)) current = trash.current
+      trash = undefined
+      prune()
     },
     toggle(id: string) {
       const ids = sessions().find(s => s.id === current)!.members

@@ -6,7 +6,7 @@ export interface Attachment { kind: 'image' | 'text'; name: string; data: string
 export type Style = 'toxic' | 'praise'
 export interface State {
   members: Member[]
-  sessions: { id: string; name: string; members: MemberId[] }[]
+  sessions: { id: string; name: string; members: MemberId[] ; time: number}[]
   current: string
   messages: { from: string; text: string; time: number; files?: Attachment[] }[]
 }
@@ -32,9 +32,17 @@ export type ChatEvent =
   | { type: 'storm'; start: number; end: number; done?: boolean }
   | { type: 'work'; elapsed: number; running: boolean; done: number; total: number; steps?: StepView[] }
   | { type: 'notice'; text: string }
+  | { type: 'link'; ok: boolean; detail: string }
   | { type: 'status'; paused: boolean; reason: string; auth?: boolean; file?: boolean }
 
+// AI 连接状态：未配置 / 正常 / 失败 / 已配置但接口无法预检
+export interface Link { state: 'none' | 'ok' | 'fail' | 'ready'; detail: string }
+
+export interface PriceRow { model: string; used: string; price: number | null; base: number | null }
+
 export interface Api {
+  prices(next?: Record<string, number | null>): Promise<Result<PriceRow[]>>
+  linkCheck(normal: boolean): Promise<Result<Link>>
   store(action: string, value?: unknown): Promise<Result<State>>
   saveCustom(c: Custom, apiKey: string): Promise<Result<SettingsView>>
   deleteCustom(id: string): Promise<Result<SettingsView>>
@@ -44,14 +52,17 @@ export interface Api {
   summary(): Promise<Result<string>>
   search(q: string): Promise<Result<{ session: string; name: string; sender: string; text: string; pos: number }[]>>
   autoBackup(every?: string): Promise<Result<{ every: string; list: string[] }>>
-  theme(dark: boolean): Promise<Result<unknown>>
+  theme(dark: boolean, dim?: boolean): Promise<Result<unknown>>
   exportData(password: string, ui: string): Promise<Result<string>>
   importData(password: string, name?: string): Promise<Result<{ ui: string; replace: boolean } | undefined>>
   addOllama(): Promise<Result<SettingsView & { added: number; total: number }>>
   maskConfig(v?: { on: boolean; words: string[] }): Promise<Result<{ on: boolean; words: string[] }>>
   vote(question: string, options: string[]): Promise<Result<{ text: string; time: number }>>
   soloModels(pick?: string): Promise<Result<{ current: string; options: { value: string; label: string }[] }>>
-  usage(limit?: number): Promise<Result<{ limit: number; total: number; used: Record<string, { tokens: number; estimated: boolean }> }>>
+  autoTitle(id: string): Promise<Result<boolean>>
+  ledger(): Promise<Result<{ days: Record<string, { tokens: number; cost: number }>; total: { tokens: number; cost: number; count: number; since: string } }>>
+  reset(kind: 'today' | 'bill' | 'prices' | 'total'): Promise<Result<boolean>>
+  usage(limit?: number): Promise<Result<{ limit: number; total: number; used: Record<string, { tokens: number; estimated: boolean }>; cost: number; unpriced: number }>>
   fork(from: MemberId, text: string, later: number): Promise<Result<unknown>>
   saveFile(path: string, body: string): Promise<Result<string>>
   showReport(): Promise<Result<unknown>>

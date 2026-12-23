@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Card from './Card'
 import Avatar, { AVATARS } from './Avatar'
 import ModelPicker from './ModelPicker'
 import type { Member } from '../../shared/types'
@@ -52,8 +53,7 @@ export default function Roles({ members, models, backups, options, label, onSave
   }
 
   return (
-    <section className="custom">
-      <strong>自定义角色</strong>
+    <Card title="自定义角色">
       <ul>{living.map(m => (
         <li key={m.id}><Avatar i={m.avatar} size={32} />
           <span>{m.name}{m.enabled ? '' : '（已停用）'} · {models[m.id] ? label(models[m.id]) : '未选模型'}</span>
@@ -84,6 +84,6 @@ export default function Roles({ members, models, backups, options, label, onSave
       <label>角色分享码<textarea rows={2} value={code} placeholder="粘贴分享码后点导入" onChange={e => setCode(e.target.value)} /></label>
       <button disabled={!code.trim()} onClick={load}>导入分享码</button>
       <p aria-live="polite">{message}</p>
-    </section>
+    </Card>
   )
 }

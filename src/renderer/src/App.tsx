@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
 import { providerOf } from './ModelPicker'
 import Roles from './Roles'
+import Card from './Card'
+import ProfileCard from './ProfileCard'
+import Pricing from './Pricing'
 import Database from './Database'
 import Usage from './Usage'
+import Totals from './Totals'
 import Recap from './Recap'
 import Privacy from './Privacy'
 import CustomModels from './CustomModels'
@@ -10,7 +14,7 @@ import { MEMBERS, type Custom, type Member, type Api, type Settings } from '../.
 
 declare global { interface Window { api: Api } }
 
-export default function App({ members, onMember }: { members: Member[]; onMember: (m: Member) => Promise<string> }) {
+export default function App({ members, onMember, visible, onBack }: { members: Member[]; onMember: (m: Member) => Promise<string>; visible: boolean; onBack: () => void }) {
   const [form, setForm] = useState<Settings>()
   const [hasKey, setHasKey] = useState(false)
   const [key, setKey] = useState('')
@@ -72,11 +76,14 @@ export default function App({ members, onMember }: { members: Member[]; onMember
 
   return (
     <main className="settings">
-      <h1>设置</h1>
-      <section className="custom">
-      <strong>默认接口</strong>
+      <div className="settings-head">
+        <button onClick={onBack}>← 返回会话</button>
+        <h1>设置</h1>
+      </div>
+      <ProfileCard />
+      <Card title="默认接口">
       <label>接口地址
-        <input placeholder="填写你的接口地址，例如 https://你的服务商/v1" value={form.baseUrl} onChange={e => setForm({ ...form, baseUrl: e.target.value })} />
+        <input value={form.baseUrl} onChange={e => setForm({ ...form, baseUrl: e.target.value })} />
       </label>
       <label>密钥
         <input type="password" value={key} onChange={e => setKey(e.target.value)}
@@ -95,15 +102,14 @@ export default function App({ members, onMember }: { members: Member[]; onMember
       )}
       <pre aria-live="polite">{log}</pre>
       {lines.length > 0 && <pre className="log">{lines.join('\n')}</pre>}
-      </section>
+      </Card>
       {providers.length > 0 && (
-        <fieldset>
-          <legend>只看这些服务商（不勾选则全部显示）</legend>
+        <Card title="只看这些服务商（不勾选则全部显示）"><div className="providers">
           {providers.map(p => (
             <label key={p} className="chip"><input type="checkbox" checked={picked.includes(p)}
               onChange={() => toggle(p)} />{p}</label>
           ))}
-        </fieldset>
+        </div></Card>
       )}
       <CustomModels items={custom} onChange={(next) => {
         setCustom(next)
@@ -127,7 +133,9 @@ export default function App({ members, onMember }: { members: Member[]; onMember
           setForm(r.data); setHasKey(r.data.hasKey); setKey('')
           return ''
         }} />
-      <Usage members={members} />
+      <Usage members={members} visible={visible} />
+      <Pricing visible={visible} />
+      <Totals visible={visible} />
       <Recap options={[...custom.map(c => 'custom:' + c.id), ...shown]} label={label} />
       <Privacy />
       <Database />

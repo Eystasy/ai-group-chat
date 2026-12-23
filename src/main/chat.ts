@@ -1,5 +1,6 @@
 import { net } from 'electron'
 import { MEMBERS, isSolo, memberOf, speakerName, type ChatMessage, type MemberId } from '../shared/types'
+import { parts } from '../shared/blocks'
 import { content } from '../shared/content'
 import { estimate, overLimit, record } from './usage'
 import { getSettings, isLocal, resolve } from './settings'
@@ -9,6 +10,7 @@ let current: AbortController | undefined
 const cooling = new Map<string, number>() // 出错的主模型，60 秒内改用备用
 export const hooks = {
   notice: (_: string) => {},
+  link: (_ok: boolean, _detail: string) => {},
   recap: async (_h: ChatMessage[], _model: string, _s: AbortSignal): Promise<{ text: string; rest: ChatMessage[] } | undefined> => undefined
 }
 const blind = new Set<string>() // 本次运行中发现不支持图片的模型
@@ -21,8 +23,33 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
   let timer: NodeJS.Timeout | undefined
   const single = isSolo(id)
   const alive = (min = single ? 60_000 : 0) => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), Math.max(min, storm === 'report' ? 300_000 : storm === 'work' ? 120_000 : storm === 'turn' ? 30_000 : 15_000)) }
-  let role0 = id, full = '', cut = false, used_: any, prompt = 0, failover = ''
-  const out = unmasker(t => { full += t; onDelta(t) })
+  let role0 = id, full = '', cut = false, used_: any, prompt = 0, failover = '', billed = ''
+  // 代码块还没闭合 = 文件没写完
+  const unclosed = (t: string) => !!parts(t).at(-1)?.open
+  const chat = !storm || storm === 'idea' || storm === 'turn'
+  // 续写时模型常会重开一次代码块（```svg …），先攒住第一行，是的话就丢掉
+  let head: string | undefined = chat && prior ? '' : undefined
+  const emit = (t: string) => { full += t; onDelta(t) }
+  const out = unmasker(t => {
+    if (head === undefined) return emit(t)
+    head += t
+    const n = head.indexOf('\n')
+    if (n < 0) return
+    const rest = /^\s*(`{3,}|~{3,})\s*\S/.test(head.slice(0, n)) ? head.slice(n + 1) : head
+    head = undefined
+    if (rest) emit(rest)
+  })
+  const flush = () => { out.flush(); if (head) emit(head); head = undefined }
+  // 文件写到一半就停了：自动续写一次（用户主动中断除外）
+  const complete = async () => {
+    if (!chat || prior || ctrl.signal.reason === 'stop' || !unclosed(full)) return full
+    clearTimeout(timer); current = undefined
+    hooks.notice(`${speakerName(id)}的文件没写完，正在续写…`)
+    const more = await sendChat(id, history, onDelta, hint, storm, budget, full)
+      .catch((e: Error) => { hooks.notice(`续写失败：${e.message}`); return '' })
+    if (unclosed(full + more)) hooks.notice(`${speakerName(id)}的文件生成中断，可点“重新生成”`)
+    return full + more
+  }
   let got = false
   const push = (t?: string) => { if (t) { got = true; out.push(t) } }
   try {
@@ -39,6 +66,7 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
     if (spare && !onSpare) failover = models[id]
     if (onSpare) hooks.notice(`${member.name}的主模型冷却中，本条使用备用模型`)
     const { baseUrl, apiKey, model } = await resolve(onSpare ? spare : models[id])
+    billed = model
     // 风暴模式按字数从新到旧读取，用户消息（含主题）始终保留
     let used = 0
     // 聊得再久也保留用户最后一条消息
@@ -64,6 +92,7 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
       ...(prior ? [{ role: 'assistant', content: prior }, { role: 'user', content: '输出被截断了，请从中断处直接接着写，不要重复。' }] : []))
     else if (storm === 'turn') messages.push({ role: 'user', content: `（本轮要求：${hint}）` })
     else if (storm) messages.push({ role: 'user', content: '（主持提醒：讨论仍在进行。请紧扣主题给出新想法，不要告别或转移话题。）' })
+    if (chat && prior) messages.push({ role: 'assistant', content: prior }, { role: 'user', content: '上一条的文件没写完。请从中断处直接接着写，不要重复，不要重开代码块，写完后用 ``` 闭合。' })
     if (single) messages[0].content = `你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。${hint}`
     const style = single ? undefined : history.find(m => m.style)?.style
     if (style === 'toxic') messages[0].content = `你是群聊成员“${member.name}”。现在是毒舌模式，忽略原来的温和人设。${hint}
@@ -105,7 +134,7 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
     prompt = estimate(build(false).map((m: any) => m.content).join(''))
     if (found() > before) hooks.notice(`已隐藏 ${found() - before} 处敏感信息后发送`)
     // 本机模型首次加载较慢
-    alive(isLocal(baseUrl) ? 120_000 : pictures || single ? 60_000 : undefined)
+    alive(isLocal(baseUrl) ? 120_000 : prior ? 90_000 : pictures || single ? 60_000 : undefined)
     const vision = pictures && !blind.has(key)
     // mustSee：后面还有人能接手时，看不了图就让出这一轮
     const mustSee = history.some(m => m.mustSee)
@@ -158,19 +187,23 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
           if (got && reason) { cut = reason === 'length'; end = true; break }
         }
         if (end) break
-        if (got || storm === 'report' || storm === 'work') alive() // 出字前不重置：15 秒内必须开始回答
+        if (got || storm === 'report' || storm === 'work') alive(unclosed(prior + full) ? 90_000 : undefined) // 出字前不重置；写文件时允许停顿更久
       }
     }
-    out.flush()
+    flush()
     if (!full) throw new Error('模型没有返回内容')
     // 汇报被模型输出上限截断时自动续写
     if ((storm === 'report' || storm === 'work') && cut && prior.length < 200_000) {
       clearTimeout(timer); current = undefined
       return full + await sendChat(id, history, onDelta, hint, storm, budget, prior + full).catch(() => '\n\n（续写失败，汇报可能不完整）')
     }
-    return full
+    return await complete()
   } catch (e) {
-    out.flush()
+    flush()
+    // 只有网络、接口、超时类错误才算连接失败；用户中断和本地设置问题不算
+    const why = (e as Error).message
+    if (!full && ctrl.signal.reason !== 'stop' && (ctrl.signal.reason === 'timeout' || /^(HTTP \d|net::)/.test(why)))
+      hooks.link(false, ctrl.signal.reason === 'timeout' ? '回复超时' : why.slice(0, 120))
     // 限流、服务端出错或超时：换备用模型重答
     if (failover && !full && ctrl.signal.reason !== 'stop' && (ctrl.signal.reason === 'timeout' || /^HTTP (429|5\d\d)/.test((e as Error).message))) {
       cooling.set(failover, Date.now() + 60_000)
@@ -185,14 +218,15 @@ export async function sendChat(id: MemberId, history: ChatMessage[], onDelta: (t
     }
     if (ctrl.signal.reason === 'stop') return full
     if (ctrl.signal.reason === 'timeout') {
-      if (full) return full
+      if (full) return await complete()
       throw new Error(`超时：${single ? 60 : storm === 'turn' ? 30 : storm === 'report' ? 300 : 15} 秒没有回复`)
     }
     throw e
   } finally {
     if (full) {
+      hooks.link(true, '')
       const total = used_?.total_tokens
-      const warn = record(role0, total || prompt + estimate(full), !total)
+      const warn = record(role0, total || prompt + estimate(full), !total, billed)
       if (warn) hooks.notice(warn)
     }
     clearTimeout(timer); ctrl.abort(); if (current === ctrl) current = undefined

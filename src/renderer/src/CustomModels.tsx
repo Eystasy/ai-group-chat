@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Card from './Card'
 import type { Custom, Result, SettingsView } from '../../shared/types'
 
 const EMPTY: Custom = { id: '', name: '', baseUrl: '', model: '' }
@@ -9,7 +10,6 @@ export default function CustomModels({ items, onChange }: { items: Custom[]; onC
   const [show, setShow] = useState(false)
   const [message, setMessage] = useState('')
   const [open, setOpen] = useState(false)
-  const [listOpen, setListOpen] = useState(false)
 
   const edit = (c: Custom) => { setDraft(c); setKey(''); setShow(false); setMessage('') }
   function done(r: Result<SettingsView>, text: string) {
@@ -22,17 +22,9 @@ export default function CustomModels({ items, onChange }: { items: Custom[]; onC
     </label>
   )
 
-  const header = (title: string, expanded: boolean, toggle: () => void) => (
-    <button type="button" className="disclosure" aria-expanded={expanded} onClick={toggle}>
-      <i>›</i>{title}
-    </button>
-  )
-
   return (
-    <section className="custom">
-      {header('自定义模型', open, () => { if (open) edit(EMPTY); setOpen(!open) })}
-      {items.length > 0 && header(`已添加的模型（${items.length}）`, listOpen, () => setListOpen(!listOpen))}
-      {listOpen && <ul>
+    <Card title={`自定义模型${items.length ? `（已添加 ${items.length}）` : ''}`}>
+      {items.length > 0 && <ul>
         {items.map(c => (
           <li key={c.id}><span>{c.name}（{c.model}）</span>
             <button onClick={() => { edit(c); setOpen(true) }}>编辑</button>
@@ -46,6 +38,7 @@ export default function CustomModels({ items, onChange }: { items: Custom[]; onC
         if (!r.ok) return setMessage(r.error)
         onChange(r.data.custom); setMessage(`本机有 ${r.data.total} 个模型，新添加 ${r.data.added} 个`)
       }}>检测本机模型（Ollama）</button>
+      <button type="button" aria-expanded={open} onClick={() => { if (open) edit(EMPTY); setOpen(!open) }}>{open ? '收起表单' : '＋ 添加模型'}</button>
       {open && <>
       {field('自定义名称', 'name', '例如：AMD Qwen')}
       {field('Base URL', 'baseUrl', 'https://…/v1')}
@@ -62,6 +55,6 @@ export default function CustomModels({ items, onChange }: { items: Custom[]; onC
       </div>
       </>}
       <p aria-live="polite">{message}</p>
-    </section>
+    </Card>
   )
 }
