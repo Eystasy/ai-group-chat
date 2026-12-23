@@ -1,0 +1,72 @@
+name: iOS IPA
+
+on:
+  workflow_dispatch:   # 只手动触发，节省额度
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Build web
+        run: |
+          pnpm build:mobile
+          pnpm check:ios15
+
+      - name: Generate iOS project
+        run: |
+          pnpm exec cap add ios
+          pnpm exec cap sync ios
+
+      - name: Build app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Fakesign and package
+        run: |
+          brew install ldid
+          cat > ent.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>application-identifier</key>
+            <string>com.aigroupchat.app</string>
+            <key>keychain-access-groups</key>
+            <array><string>com.aigroupchat.app</string></array>
+          </dict>
+          </plist>
+          PLIST
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          ldid -Sent.plist Payload/App.app/App
+          zip -qry AIChat.ipa Payload
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: AIChat-ipa
+          path: AIChat.ipa
