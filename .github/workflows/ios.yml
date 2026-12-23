@@ -48,7 +48,8 @@ jobs:
 
       - name: Fakesign and package
         run: |
-          brew install ldid
+          curl -fsSL -o ldid "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_macosx_$(uname -m)"
+          chmod +x ldid
           cat > ent.plist <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,7 +64,7 @@ jobs:
           PLIST
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/App.app Payload/
-          ldid -Sent.plist Payload/App.app/App
+          ./ldid -Sent.plist Payload/App.app/App
           zip -qry AIChat.ipa Payload
 
       - uses: actions/upload-artifact@v6
