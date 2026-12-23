@@ -1,31 +1,43 @@
-// 常规模式：一问一答。提示词和解析规则与桌面版 main/chat.ts 一致
-import { isSolo, speakerName } from '../shared/types'
+// 模型调用：常规模式和群聊共用。提示词和解析规则与桌面版 main/chat.ts 一致
+import { MEMBERS, isSolo, memberOf, speakerName, type ChatMessage } from '../shared/types'
+import { groupPrompt } from './prompts'
 import { content } from '../shared/content'
 import { mask, unmasker } from './mask'
 import { load, readJson, resolve } from './settings'
 import { stream } from './stream'
-
-import type { Message } from './db'
 export const maskSettings = () => readJson('mask', { on: true, words: [] as string[] })
 
 let current: AbortController | undefined
 export const stopChat = () => current?.abort('stop')
 export const busy = () => !!current
+const blind = new Set<string>() // 本次运行中发现看不了图的模型
 
-async function ask(ref: string, history: Message[], onDelta: (t: string) => void, ctrl: AbortController, hint: string) {
+async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (t: string) => void, ctrl: AbortController, hint: string, vision?: boolean): Promise<string> {
   const { baseUrl, apiKey, model } = await resolve(ref)
   const hide = await maskSettings()
   const safe = (t: string) => hide.on ? mask(t, hide.words) : t
-  const recent = history.slice(-30)
+  const single = isSolo(from), key = baseUrl + ' ' + model
+  const recent = history.slice(-30), asked = [...history].reverse().find(m => m.from === 'user')
+  // 聊得再久也保留用户最后一条消息
+  if (!single && asked && !recent.includes(asked)) recent.unshift(asked)
   // 图片只带最近 4 张
   let room = 4
   const keep = [...recent].reverse().map(m => (m.files ?? []).filter(f => f.kind === 'text' || room-- > 0)).reverse()
+  const pictures = keep.flat().some(f => f.kind === 'image')
+  const see = vision ?? (pictures && !blind.has(key))
+  // mustSee：后面还有人能接手时，看不了图就让出这一轮
+  const mustSee = history.some(m => m.mustSee)
+  if (mustSee && blind.has(key)) throw new Error('NOVISION')
+  const system = single
+    ? '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。' + hint
+    : groupPrompt(MEMBERS.find(m => m.id === from)!, hint, history.find(m => m.style)?.style)
   const messages = [
-    { role: 'system', content: '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。' + hint },
+    { role: 'system', content: system + '\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。' },
     ...recent.map((m, i) => {
-      const text = m.from === 'user' || isSolo(m.from) ? m.text : `${speakerName(m.from)}：${m.text}`
-      const c = keep[i].length ? content(text, keep[i], true) : text
-      return { role: isSolo(m.from) ? 'assistant' : 'user',
+      const mine = m.from === from || single && isSolo(m.from)
+      const text = mine || single && m.from === 'user' ? m.text : `${speakerName(m.from)}：${m.text}`
+      const c = keep[i].length ? content(text, keep[i], see) : text
+      return { role: mine ? 'assistant' : 'user',
         content: typeof c === 'string' ? safe(c) : c.map((p: any) => p.type === 'text' ? { ...p, text: safe(p.text) } : p) }
     })
   ]
@@ -33,7 +45,7 @@ async function ask(ref: string, history: Message[], onDelta: (t: string) => void
   let full = '', buffer = '', raw = '', sse = false, finished = false
   const out = unmasker(t => { full += t; onDelta(t) })
   let timer: ReturnType<typeof setTimeout>
-  const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), 60_000) }
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), single || pictures ? 60_000 : 30_000) }
   const line = (l: string) => {
     if (finished || !l.startsWith('data:')) return
     sse = true
@@ -86,22 +98,32 @@ async function ask(ref: string, history: Message[], onDelta: (t: string) => void
   // 已经收到的文字一律保留
   if (full) return full
   if (ctrl.signal.reason === 'stop') return ''
-  if (ctrl.signal.reason === 'timeout') throw new Error('超时：60 秒没有回复')
+  if (ctrl.signal.reason === 'timeout') throw new Error(`超时：${single || pictures ? 60 : 30} 秒没有回复`)
+  // 模型拒收图片时，去掉图片重试
+  if (see && /^HTTP (400|415|422|500)/.test(problem?.message ?? '') && /image|vision|modal|content|图/i.test(problem!.message) && !/context|too long|上下文/i.test(problem!.message)) {
+    blind.add(key)
+    if (mustSee) throw new Error('NOVISION')
+    return ask(from, ref, history, onDelta, ctrl, hint, false)
+  }
   if (problem) throw new Error(problem.message.split(apiKey).join('***'))
   throw new Error('模型没有返回内容')
 }
 
-export async function reply(role: string, history: Message[], onDelta: (t: string) => void, notice: (t: string) => void, hint = '') {
+export async function reply(from: string, history: ChatMessage[], onDelta: (t: string) => void, notice: (t: string) => void, hint = '') {
   if (current) throw new Error('上一条回复还没结束')
   const ctrl = (current = new AbortController())
   try {
-    const { models, backups } = await load()
-    try { return await ask(models[role], history, onDelta, ctrl, hint) }
+    const { models, backups, solo } = await load()
+    // 常规模式用所属角色的模型
+    const role = isSolo(from) ? memberOf(from)?.id ?? solo ?? '' : from
+    const who = speakerName(from)
+    if (!models[role]) throw new Error(`${who}还没选择模型，请到设置页选择并保存`)
+    try { return await ask(from, models[role], history, onDelta, ctrl, hint) }
     catch (e) {
       const spare = backups?.[role]
       if (!spare || ctrl.signal.aborted || !/^HTTP (429|5\d\d)/.test((e as Error).message)) throw e
-      notice(`${speakerName(role)}的主模型暂时不可用，已切换备用模型`)
-      return await ask(spare, history, onDelta, ctrl, hint)
+      notice(`${who}的主模型暂时不可用，已切换备用模型`)
+      return await ask(from, spare, history, onDelta, ctrl, hint)
     }
   } finally { current = undefined }
 }

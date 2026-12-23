@@ -58,6 +58,11 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
     session: () => current,
     messages,
     find,
+    // 当前会话里启用中的成员
+    async active() {
+      const ids = (await sessions()).find(s => s.id === current)?.members ?? []
+      return MEMBERS.filter(m => m.enabled && !m.deleted && ids.includes(m.id)).map(m => m.id)
+    },
     async state(): Promise<State> {
       return { members: [...MEMBERS], sessions: await sessions(), current, messages: await messages(current) }
     },

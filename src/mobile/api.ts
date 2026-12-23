@@ -1,4 +1,4 @@
-// 手机版 window.api。设置、连接测试和常规模式聊天是真实功能；
+// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸；
 // 会话、消息、角色存 SQLite
 import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
@@ -8,6 +8,7 @@ import { openDb } from './db'
 import { openDriver } from './driver'
 import { busy, maskSettings, reply, stopChat } from './chat'
 import { writeJson } from './settings'
+import { createScheduler } from '../main/scheduler'
 
 const listeners = new Set<(event: ChatEvent) => void>()
 const testListeners = new Set<(p: TestProgress) => void>()
@@ -18,7 +19,7 @@ const run = async <T>(work: () => Promise<T>): Promise<Result<T>> => {
   try { return { ok: true, data: await work() } }
   catch (e) { return { ok: false, error: (e as Error).message } }
 }
-let nextId = 1000
+let nextId = 2_000_000 // 与群聊调度器的编号错开
 let db: Awaited<ReturnType<typeof openDb>>
 // 正在生成的回复；清空和删除前要等它收尾
 let running: Promise<unknown> = Promise.resolve()
@@ -31,6 +32,33 @@ const locked = <T>(work: () => Promise<T>) => {
   return next
 }
 
+// 群聊调度器与桌面版是同一份代码。消息按顺序写库
+let saves: Promise<unknown> = Promise.resolve()
+let loaded = ''
+let soloActive = false // 正在进行常规模式回复
+const chat = createScheduler({
+  speak: (id, history, onDelta, hint) => reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint)
+    .then(t => { emit({ type: 'link', ok: true, detail: '' }); return t })
+    .catch(e => { if (/^(HTTP \d|网络错误|超时)/.test(e.message)) emit({ type: 'link', ok: false, detail: e.message.slice(0, 120) }); throw e }),
+  abort: stopChat,
+  members: async () => {
+    const { models } = await load()
+    return (await db.active()).filter(id => models[id])
+  },
+  save: (from, text, files) => {
+    const session = db.session()
+    saves = saves.then(() => db.add(from, text, files, session)).catch(e => emit({ type: 'notice', text: `保存失败：${e.message}` }))
+  },
+  emit
+})
+// 换了会话才重置调度器
+async function sync() {
+  await saves
+  const state = await db.state()
+  if (state.current !== loaded) { loaded = state.current; chat.load(state.messages) }
+  return state
+}
+
 async function send(text: string, files: Parameters<Api['send']>[4]) {
   const { current: role } = await soloRoles()
   if (!role) throw new Error('还没有角色选择模型，请到设置页选择并保存')
@@ -41,13 +69,15 @@ async function send(text: string, files: Parameters<Api['send']>[4]) {
   const id = nextId++
   emit({ type: 'start', id, from: who })
   let answer = ''
+  soloActive = true
   try {
-    answer = await reply(role, history, t => emit({ type: 'delta', id, text: t }), t => emit({ type: 'notice', text: t }))
+    answer = await reply(who, history, t => emit({ type: 'delta', id, text: t }), t => emit({ type: 'notice', text: t }))
     if (answer) emit({ type: 'link', ok: true, detail: '' })
   } catch (e) {
     emit({ type: 'link', ok: false, detail: (e as Error).message.slice(0, 120) })
     throw e
   } finally {
+    soloActive = false
     emit({ type: 'end', id, text: answer })
     if (answer) await db.add(who, answer, [], session)
   }
@@ -80,7 +110,8 @@ const api: Api = {
   store: (action, value) => run(() => locked(async () => {
     const v = value as any
     // 离开当前会话前停掉正在生成的回复
-    if (action === 'new' || action === 'open' && v !== db.session() || action === 'remove') await stopAndWait()
+    if (action === 'new' || action === 'open' && v !== db.session() || action === 'remove') { chat.control('interrupt'); await stopAndWait() }
+    await saves
     if (action === 'new') await db.create()
     else if (action === 'open') await db.open(v)
     else if (action === 'rename') await db.rename(v.id, String(v.name))
@@ -88,35 +119,49 @@ const api: Api = {
     else if (action === 'undo') await db.undo()
     else if (action === 'toggle') await db.toggle(v)
     else if (action === 'member') await db.saveMember(value as Member)
-    return db.state()
+    return sync()
   })),
-  send: (text, _minutes, _storm, host, files) => run(async () => {
-    if (host !== 'normal') throw new Error('手机版目前只支持常规模式，请在顶部切换')
-    if (busy()) throw new Error('上一条回复还没结束')
-    const job = send(text, files)
-    running = job
-    await job
+  send: (text, minutes, storm, host, files) => run(async () => {
+    if (host === 'normal') {
+      if (soloActive) throw new Error('上一条回复还没结束')
+      chat.control('interrupt')
+      await stopAndWait()
+      const job = send(text, files)
+      running = job
+      return void await job
+    }
+    if (storm || host === 'work') throw new Error('手机版暂不支持主持、风暴和工作模式，请在顶部切换')
+    await stopAndWait()
+    const style = host === 'toxic' || host === 'praise' ? host : undefined
+    chat.send(text, minutes, false, undefined, files, style)
   }),
-  regen: (from, old, _style, later = 0) => run(async () => {
-    if (busy()) throw new Error('上一条回复还没结束')
+  regen: (from, old, style, later = 0) => run(async () => {
+    chat.control('pause')
+    if (busy()) await stopAndWait()
+    await saves
     const target = await db.find(from, old, later)
     if (!target) throw new Error('找不到这条消息')
-    const job = reply(from.replace(/^ai:/, ''), target.before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
+    const before: Parameters<typeof reply>[1] = target.before
+    if (style && before.length) before[before.length - 1].style = style
+    const job = reply(from, before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
     running = job
     const text = await job
     if (!text) throw new Error('没有生成内容')
     await db.update(target.id, text)
+    chat.replace(from, old, text, later)
     return text
   }),
-  fork: (from, text, later) => run(() => locked(async () => { await stopAndWait(); await db.fork(from, text, later) })),
+  fork: (from, text, later) => run(() => locked(async () => { chat.control('interrupt'); await stopAndWait(); await saves; await db.fork(from, text, later); await sync() })),
   autoTitle: id => run(() => locked(() => db.autoTitle(id))),
   search: q => run(() => db.search(q)),
   onChat: cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
   theme: () => ok(undefined),
-  typing: () => ok(undefined),
+  typing: v => run(async () => chat.setTyping(!!v)),
   control: cmd => run(async () => {
-    if (cmd === 'interrupt') stopChat()
-    if (cmd === 'clear') await locked(async () => { await stopAndWait(); await db.clear() })
+    if (cmd === 'clear') return locked(async () => { chat.control('clear'); await stopAndWait(); await saves; await db.clear() })
+    // 常规模式的中断只停当前回复
+    if (cmd === 'interrupt' && soloActive) return void stopChat()
+    chat.control(cmd)
   }),
   summary: () => ok(''),
   summaryConfig: () => ok({ on: false, limit: 40, model: '' }),
