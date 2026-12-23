@@ -5,13 +5,14 @@ import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } fr
 import { linkCheck, listModels, testModels } from './llm'
 import { initialMembers } from './members'
 import { openDb } from './db'
-import { openDriver } from './driver'
+import { openDriver, type Driver } from './driver'
+import { applyBackup, askMode, autoBackup, blocking, exportData, listBackups, pickFile, readBackup, readStored } from './backup'
 import { busy, maskSettings, reply, stopChat } from './chat'
 import { search, shareReport, writeReport } from './report'
 import { deliver, newProject, saveOne, writeFiles } from './files'
 import { createWork } from '../main/work'
 import { hooks, openUsage, priceConfig, readLedger, reset, usage } from './usage'
-import { writeJson } from './settings'
+import { readJson, writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
 
 const listeners = new Set<(event: ChatEvent) => void>()
@@ -25,6 +26,7 @@ const run = async <T>(work: () => Promise<T>): Promise<Result<T>> => {
 }
 let nextId = 2_000_000 // 与群聊调度器的编号错开
 let db: Awaited<ReturnType<typeof openDb>>
+let driver: Driver
 // 正在生成的回复；清空和删除前要等它收尾
 let running: Promise<unknown> = Promise.resolve()
 const stopAndWait = async () => {
@@ -107,6 +109,10 @@ async function soloRoles() {
   const list = MEMBERS.filter(m => m.enabled && !m.deleted && models[m.id])
   return { current: list.some(m => m.id === solo) ? solo! : list[0]?.id ?? '', options: list.map(m => ({ value: m.id, label: m.name })) }
 }
+
+// 导入前停掉所有正在进行的生成
+const halt = async () => { chat.control('clear'); work.reset(); loaded = ''; await stopAndWait(); await saves }
+const backupNow = () => autoBackup(driver).catch(e => emit({ type: 'notice', text: `自动备份失败：${(e as Error).message}` }))
 
 const api: Api = {
   get: () => run(getSettings),
@@ -192,19 +198,37 @@ const api: Api = {
     if (v) await writeJson('mask', { on: !!v.on, words: [...new Set(v.words.map(w => w.trim()).filter(w => w.length > 1))] })
     return maskSettings()
   }),
-  autoBackup: () => ok({ every: 'off', list: [] }),
+  autoBackup: every => run(async () => {
+    if (every) {
+      await writeJson('autoBackup', every === 'day' || every === 'week' ? every : 'off')
+      await autoBackup(driver)
+    }
+    return { every: await readJson('autoBackup', 'off'), list: await listBackups() }
+  }),
+  exportData: (password, ui) => run(() => exportData(driver, password, ui)),
+  importData: (password, name) => run(async () => {
+    // 选文件要在任何 await 之前，否则 iOS 不弹出选择框
+    const data = await readBackup(await (name ? readStored(name) : pickFile()))
+    const replace = await askMode()
+    if (replace === undefined) return
+    await blocking(() => locked(() => applyBackup(driver, data, password, replace, halt)))
+    return { ui: data.ui, replace }
+  }),
   prices: next => run(() => priceConfig(next)),
   usage: limit => run(() => usage(limit)),
   ledger: () => run(readLedger),
   reset: kind => run(() => reset(kind)),
-  addOllama: no, vote: no, exportData: no, importData: no, saveFile: (path, body) => run(() => saveOne(path, body)),
+  addOllama: no, vote: no, saveFile: (path, body) => run(() => saveOne(path, body)),
   showReport: () => run(shareReport)
 }
 
 export async function installMobileApi() {
-  const driver = await openDriver()
+  driver = await openDriver()
   db = await openDb(driver, await initialMembers())
   await openUsage(driver)
   hooks.notice = text => emit({ type: 'notice', text })
   window.api = api
+  // 自动备份只在打开和回到前台时检查
+  setTimeout(backupNow, 3_000)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void backupNow() })
 }

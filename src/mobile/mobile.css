@@ -53,3 +53,9 @@
 /* 设置页 */
 .m .settings { padding: 0 12px calc(var(--bottom) + 24px); }
 .m .custom li { flex-wrap: wrap; }
+
+/* 导入备份的对话框 */
+.m .m-dialog { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; background: #0008; }
+.m .m-dialog > div { width: 100%; max-width: 340px; max-height: 80vh; overflow: auto; box-sizing: border-box; padding: 16px; border-radius: 14px; background: var(--card); }
+.m .m-dialog h2 { margin: 0 0 8px; font-size: 17px; }
+.m .m-dialog button { display: block; width: 100%; min-height: 42px; margin-top: 8px; }

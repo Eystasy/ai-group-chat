@@ -21,6 +21,7 @@
     "@capacitor/keyboard": "^8.0.7",
     "@capacitor/preferences": "^8.0.2",
     "@capacitor/share": "^8.0.4",
+    "@noble/hashes": "^2.5.1",
     "ai-native": "link:plugins/ai-native",
     "jszip": "^3.10.1",
     "mammoth": "^1.9.0",
