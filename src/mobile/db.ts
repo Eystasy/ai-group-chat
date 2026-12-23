@@ -11,7 +11,8 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
     'CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY, data TEXT)',
     'CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT, members TEXT, created INTEGER)',
     'CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, session TEXT, sender TEXT, text TEXT, time INTEGER, files TEXT)',
-    'CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session, time, id)'
+    'CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session, time, id)',
+    'CREATE TABLE IF NOT EXISTS summaries(session TEXT PRIMARY KEY, text TEXT, count INTEGER, mark TEXT)'
   ]) await d.run(sql)
   let current = ''
 
@@ -31,7 +32,10 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
     await d.run('INSERT INTO sessions VALUES(?,?,?,?)', [current, UNTITLED, JSON.stringify(ids), Date.now()])
   }
   // 没有任何消息的会话不保留（当前正在看的除外）
-  const prune = () => d.run('DELETE FROM sessions WHERE id<>? AND NOT EXISTS(SELECT 1 FROM messages WHERE session=sessions.id)', [current])
+  async function prune() {
+    await d.run('DELETE FROM sessions WHERE id<>? AND NOT EXISTS(SELECT 1 FROM messages WHERE session=sessions.id)', [current])
+    await d.run('DELETE FROM summaries WHERE session NOT IN (SELECT id FROM sessions)')
+  }
   async function ensureCurrent() {
     if (await exists(current)) return
     const first = (await sessions())[0]
@@ -74,7 +78,16 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
       if (await exists(session)) await d.run('INSERT INTO messages(session,sender,text,time,files) VALUES(?,?,?,?,?)', [session, from, text, Date.now(), JSON.stringify(files)])
     },
     update: (id: number, text: string) => d.run('UPDATE messages SET text=? WHERE id=?', [text, id]),
-    clear: () => d.run('DELETE FROM messages WHERE session=?', [current]),
+    async clear() {
+      await d.run('DELETE FROM messages WHERE session=?', [current])
+      await d.run('DELETE FROM summaries WHERE session=?', [current])
+    },
+    summary: async (id: string) => (await d.all('SELECT text,count,mark FROM summaries WHERE session=?', [id]))[0] as { text: string; count: number; mark: string } | undefined,
+    async setSummary(id: string, s: { text: string; count: number; mark: string }) {
+      // 生成期间会话可能已被删除
+      if (await exists(id)) await d.run('INSERT OR REPLACE INTO summaries VALUES(?,?,?,?)', [id, s.text, s.count, s.mark])
+    },
+    dropSummary: () => d.run('DELETE FROM summaries WHERE session=?', [current]),
     // 用第一条提问当标题
     async autoTitle(id: string) {
       const [s] = await d.all('SELECT name FROM sessions WHERE id=?', [id])
@@ -89,8 +102,10 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
       const marks = ids.map(() => '?').join(',')
       trash = { current, rows: [
         ['sessions', await d.all(`SELECT * FROM sessions WHERE id IN (${marks})`, ids)],
-        ['messages', await d.all(`SELECT * FROM messages WHERE session IN (${marks})`, ids)]] }
+        ['messages', await d.all(`SELECT * FROM messages WHERE session IN (${marks})`, ids)],
+        ['summaries', await d.all(`SELECT * FROM summaries WHERE session IN (${marks})`, ids)]] }
       await d.run(`DELETE FROM messages WHERE session IN (${marks})`, ids)
+      await d.run(`DELETE FROM summaries WHERE session IN (${marks})`, ids)
       await d.run(`DELETE FROM sessions WHERE id IN (${marks})`, ids)
       await ensureCurrent()
     },
@@ -117,6 +132,7 @@ export async function openDb(d: Driver, initialMembers: Member[]) {
       const id = crypto.randomUUID()
       await d.run('INSERT INTO sessions VALUES(?,?,?,?)', [id, source.name + '（分叉）', JSON.stringify(source.members), Date.now() + 1])
       await d.run('INSERT INTO messages(session,sender,text,time,files) SELECT ?,sender,text,time,files FROM messages WHERE session=? ORDER BY time,id LIMIT ?', [id, current, target.before.length + 1])
+      await d.run('INSERT INTO summaries SELECT ?,text,count,mark FROM summaries WHERE session=? AND count<=?', [id, current, target.before.length + 1])
       current = id
     },
     async saveMember(m: Member) {

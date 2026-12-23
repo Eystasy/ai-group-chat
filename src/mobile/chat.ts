@@ -9,6 +9,9 @@ import { estimate, overLimit, record } from './usage'
 export const maskSettings = () => readJson('mask', { on: true, words: [] as string[] })
 
 let current: AbortController | undefined
+export const hooks = {
+  recap: async (_history: ChatMessage[], _ref: string, _signal: AbortSignal): Promise<{ text: string; rest: ChatMessage[] } | undefined> => undefined
+}
 export const stopChat = () => current?.abort('stop')
 export const busy = () => !!current
 const blind = new Set<string>() // 本次运行中发现看不了图的模型
@@ -26,9 +29,13 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
   // 风暴和主持模式按字数从新到旧读取，用户消息（含主题）始终保留
   let used = 0
   const size = (m: ChatMessage) => m.text.length + (m.files ?? []).reduce((n, f) => n + (f.kind === 'text' ? f.data.length : 0), 0)
+  // 更早的对话换成摘要；讨论汇总、工作模式等仍读原文
+  let memo: Awaited<ReturnType<typeof hooks.recap>>
+  try { memo = storm ? undefined : await hooks.recap(history, ref, ctrl.signal) }
+  catch (e) { if (ctrl.signal.aborted) return ''; throw e }
   const recent = storm
     ? [...history].reverse().filter(m => (used += size(m)) <= budget || m.from === 'user').reverse()
-    : history.slice(-30)
+    : memo ? [...memo.rest] : history.slice(-30)
   // 聊得再久也保留用户最后一条消息
   if (!storm && !single && asked && !recent.includes(asked)) recent.unshift(asked)
   const system = single
@@ -40,6 +47,7 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     const mine = m.from === from || single && isSolo(m.from)
     return { role: mine ? 'assistant' : 'user', content: mine || single && m.from === 'user' ? m.text : `${speakerName(m.from)}：${m.text}`, files: m.files }
   })
+  if (memo) turns.unshift({ role: 'user', content: `（更早对话的摘要，供参考）\n${memo.text}` })
   // 总结者：不带人设和长度限制，只做汇总
   if (storm === 'report') turns = [{ role: 'user', files: recent.flatMap(m => m.files ?? []),
     content: `讨论记录：\n${recent.map(m => `${speakerName(m.from)}：${m.text}`).join('\n')}\n\n${hint}` }]

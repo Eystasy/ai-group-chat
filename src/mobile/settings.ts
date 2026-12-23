@@ -68,7 +68,10 @@ export async function deleteCustom(id: string) {
   const clean = (r: Record<string, string> = {}) =>
     Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === ref ? '' : v]))
   await removeSecret(secretOf(id))
-  return store({ ...s, models: clean(s.models), backups: clean(s.backups), custom: s.custom.filter(c => c.id !== id) })
+  // 摘要指定的模型被删掉时改回跟随发言成员
+  const { summary } = s as { summary?: { model: string } }
+  const extra = summary?.model === ref ? { summary: { ...summary, model: '' } } : {}
+  return store({ ...s, ...extra, models: clean(s.models), backups: clean(s.backups), custom: s.custom.filter(c => c.id !== id) })
 }
 
 export async function setSolo(solo: string) {

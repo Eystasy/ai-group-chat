@@ -7,7 +7,8 @@ import { initialMembers } from './members'
 import { openDb } from './db'
 import { openDriver, type Driver } from './driver'
 import { applyBackup, askMode, autoBackup, blocking, exportData, listBackups, pickFile, readBackup, readStored } from './backup'
-import { busy, maskSettings, reply, stopChat } from './chat'
+import { busy, hooks as chatHooks, maskSettings, reply, stopChat } from './chat'
+import { recap, summaryConfig } from './summary'
 import { search, shareReport, writeReport } from './report'
 import { deliver, newProject, saveOne, writeFiles } from './files'
 import { createWork } from '../main/work'
@@ -56,6 +57,7 @@ const locked = <T>(work: () => Promise<T>) => {
 let saves: Promise<unknown> = Promise.resolve()
 let loaded = ''
 let soloActive = false // 正在进行常规模式回复
+let redoing = false // 重新生成时历史较短，不改已有摘要
 const speak = (id: string, history: Parameters<typeof reply>[1], onDelta: (t: string) => void, hint: string, storm?: Parameters<typeof reply>[5]) =>
   reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint, storm)
     .then(t => { emit({ type: 'link', ok: true, detail: '' }); return t })
@@ -172,10 +174,12 @@ const api: Api = {
     if (!target) throw new Error('找不到这条消息')
     const before: Parameters<typeof reply>[1] = target.before
     if (style && before.length) before[before.length - 1].style = style
+    redoing = true
     const job = reply(from, before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
-    const text = await track(job)
+    const text = await track(job).finally(() => { redoing = false })
     if (!text) throw new Error('没有生成内容')
     await db.update(target.id, text)
+    await db.dropSummary()
     chat.replace(from, old, text, later)
     return text
   }),
@@ -192,8 +196,8 @@ const api: Api = {
     if (work.active()) return work.control(cmd)
     chat.control(cmd)
   }),
-  summary: () => ok(''),
-  summaryConfig: () => ok({ on: false, limit: 40, model: '' }),
+  summary: () => run(async () => (await db.summary(db.session()))?.text ?? ''),
+  summaryConfig: v => run(() => summaryConfig(v)),
   maskConfig: v => run(async () => {
     if (v) await writeJson('mask', { on: !!v.on, words: [...new Set(v.words.map(w => w.trim()).filter(w => w.length > 1))] })
     return maskSettings()
@@ -227,6 +231,7 @@ export async function installMobileApi() {
   db = await openDb(driver, await initialMembers())
   await openUsage(driver)
   hooks.notice = text => emit({ type: 'notice', text })
+  chatHooks.recap = async (history, ref, signal) => redoing ? undefined : recap(db, history, ref, signal, hooks.notice)
   window.api = api
   // 自动备份只在打开和回到前台时检查
   setTimeout(backupNow, 3_000)

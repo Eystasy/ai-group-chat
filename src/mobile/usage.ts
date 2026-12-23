@@ -89,6 +89,7 @@ export const priceConfig = (next?: Record<string, number | null>) => locked(asyn
     if (model) use.set(model, (use.get(model) ?? new Set()).add(who))
   }
   for (const m of MEMBERS.filter(m => m.enabled && !m.deleted)) { add(s.models[m.id], m.name); add(s.backups?.[m.id], m.name + '（备用）') }
+  add((s as { summary?: { model: string } }).summary?.model, '摘要')
   for (const model of Object.keys((await load()).models)) if (!use.has(model)) use.set(model, new Set(['今日用过']))
   return [...use].map(([model, who]) => ({ model, used: [...who].join('、'), price: prices[model] ?? null, base: defaultPrice(model) ?? null }))
 })

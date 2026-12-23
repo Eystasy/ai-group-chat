@@ -130,7 +130,7 @@ async function decode(theirs: Stored, password: string) {
 
 async function importRows(d: Driver, b: Backup, replace: boolean) {
   const list: Statement[] = []
-  if (replace) for (const t of ['members', 'sessions', 'messages', 'daily']) list.push([`DELETE FROM ${t}`, []])
+  if (replace) for (const t of ['members', 'sessions', 'messages', 'daily', 'summaries']) list.push([`DELETE FROM ${t}`, []])
   const names = new Set(replace ? [] : (await d.all('SELECT data FROM members')).map(r => JSON.parse(r.data)).filter(m => !m.deleted).map(m => m.name))
   for (const r of b.members) {
     const m = JSON.parse(r.data)
