@@ -33,6 +33,13 @@ jobs:
           pnpm exec cap add ios
           pnpm exec cap sync ios
 
+      # cap add 生成的是默认图标，换成桌面版图标
+      - name: App icon and splash
+        run: |
+          assets=ios/App/App/Assets.xcassets
+          for f in "$assets"/AppIcon.appiconset/*.png; do test -f "$f"; cp resources/appicon/icon.png "$f"; done
+          for f in "$assets"/Splash.imageset/*.png; do test -f "$f"; cp resources/appicon/splash.png "$f"; done
+
       # 附件菜单里有“拍照/录像”，缺少权限说明会直接闪退
       - name: Camera permission
         run: |
