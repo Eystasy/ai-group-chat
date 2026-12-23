@@ -357,3 +357,6 @@ aside .cal-nav button { width: 20px; min-height: 22px; padding: 0; text-align: c
 .session-tip { position: fixed; z-index: 100; width: 260px; box-sizing: border-box; padding: 10px 14px; pointer-events: none; color: var(--ink); background: var(--side); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px #0003; }
 .session-tip small { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); font-size: 12px; }
 .session-tip b { display: block; font-weight: 500; word-break: break-all; }
+
+/* step11 */
+@media (max-width: 600px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 150px; padding: 0 8px; } }

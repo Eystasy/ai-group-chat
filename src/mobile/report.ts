@@ -1,4 +1,4 @@
-// 风暴、主持模式用到的搜索和汇报文件。内容和格式与桌面版 main/index.ts 一致
+// 搜索、汇报文件和分享。汇报内容和格式与桌面版 main/index.ts 一致
 import { CapacitorHttp } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
@@ -17,7 +17,8 @@ export async function search(q: string) {
     .slice(0, 5).map(m => `- ${m[1]}：${m[2]}`).join('\n').slice(0, 2000)
 }
 
-let last: { uri: string; title: string } | undefined
+let last: { title: string; files: string[] } | undefined
+export const setShared = (title: string, files: string[]) => { last = { title, files } }
 
 export async function writeReport(topic: string, body: string, log: ChatMessage[], label: string) {
   const title = `${label}汇报-${new Date().toLocaleString('sv').replace(/\D/g, '')}`
@@ -27,13 +28,16 @@ export async function writeReport(topic: string, body: string, log: ChatMessage[
     path, data: `# ${label}：${topic}\n\n${body}\n\n---\n\n## 完整讨论记录\n\n${lines}\n`,
     directory: Directory.Documents, encoding: Encoding.UTF8, recursive: true
   })
-  last = { uri, title }
+  setShared(title, [uri])
   return path
 }
 
 // 打开系统分享面板，可以存到“文件”或发给别的 App
-export async function shareReport() {
-  if (!last) throw new Error('还没有生成汇报')
-  try { await Share.share({ title: last.title, files: [last.uri] }) }
+export async function share(title: string, files: string[]) {
+  try { await Share.share({ title, files }) }
   catch (e) { if (!/cancel/i.test((e as Error).message)) throw e }
+}
+export async function shareReport() {
+  if (!last) throw new Error('还没有可分享的文件')
+  await share(last.title, last.files)
 }

@@ -1,4 +1,4 @@
-// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴；
+// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴、工作；
 // 会话、消息、角色存 SQLite
 import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
@@ -8,6 +8,8 @@ import { openDb } from './db'
 import { openDriver } from './driver'
 import { busy, maskSettings, reply, stopChat } from './chat'
 import { search, shareReport, writeReport } from './report'
+import { deliver, newProject, saveOne, writeFiles } from './files'
+import { createWork } from '../main/work'
 import { writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
 
@@ -24,7 +26,12 @@ let nextId = 2_000_000 // 与群聊调度器的编号错开
 let db: Awaited<ReturnType<typeof openDb>>
 // 正在生成的回复；清空和删除前要等它收尾
 let running: Promise<unknown> = Promise.resolve()
-const stopAndWait = async () => { stopChat(); await running.catch(() => {}) }
+const stopAndWait = async () => {
+  stopChat()
+  await running.catch(() => {})
+  // 群聊和工作模式的请求也要收尾，否则紧接着的新请求会被拒绝
+  for (let i = 0; i < 60 && busy(); i++) await new Promise(r => setTimeout(r, 50))
+}
 // 只停常规回复和重新生成；群聊里插话不能打断正在发言的人或正在生成的汇报
 let jobs = 0
 const track = <T>(job: Promise<T>) => {
@@ -33,7 +40,7 @@ const track = <T>(job: Promise<T>) => {
   return job.finally(() => { jobs-- })
 }
 const stopJob = async () => { if (jobs) await stopAndWait() }
-const idle = () => { if (chat.storming()) throw new Error('讨论进行中，结束后再试') }
+const idle = () => { if (chat.storming() || work.active()) throw new Error('讨论或任务进行中，结束后再试') }
 // 会话操作逐个执行，避免交错
 let queue: Promise<unknown> = Promise.resolve()
 const locked = <T>(work: () => Promise<T>) => {
@@ -46,23 +53,21 @@ const locked = <T>(work: () => Promise<T>) => {
 let saves: Promise<unknown> = Promise.resolve()
 let loaded = ''
 let soloActive = false // 正在进行常规模式回复
-const chat = createScheduler({
-  speak: (id, history, onDelta, hint, storm) => reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint, storm === 'work' ? undefined : storm)
+const speak = (id: string, history: Parameters<typeof reply>[1], onDelta: (t: string) => void, hint: string, storm?: Parameters<typeof reply>[5]) =>
+  reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint, storm)
     .then(t => { emit({ type: 'link', ok: true, detail: '' }); return t })
-    .catch(e => { if (/^(HTTP \d|网络错误|超时)/.test(e.message)) emit({ type: 'link', ok: false, detail: e.message.slice(0, 120) }); throw e }),
-  abort: stopChat,
-  search,
-  report: writeReport,
-  members: async () => {
-    const { models } = await load()
-    return (await db.active()).filter(id => models[id])
-  },
-  save: (from, text, files) => {
-    const session = db.session()
-    saves = saves.then(() => db.add(from, text, files, session)).catch(e => emit({ type: 'notice', text: `保存失败：${e.message}` }))
-  },
-  emit
-})
+    .catch(e => { if (/^(HTTP \d|网络错误|超时)/.test(e.message)) emit({ type: 'link', ok: false, detail: e.message.slice(0, 120) }); throw e })
+const members = async () => {
+  const { models } = await load()
+  return (await db.active()).filter(id => models[id])
+}
+const save = (from: string, text: string, files?: Parameters<Api['send']>[4]) => {
+  const session = db.session()
+  saves = saves.then(() => db.add(from, text, files, session)).catch(e => emit({ type: 'notice', text: `保存失败：${e.message}` }))
+}
+const chat = createScheduler({ speak, abort: stopChat, members, save, emit, search, report: writeReport })
+// 工作模式与桌面版是同一份代码
+const work = createWork({ speak, abort: stopChat, members, save, emit, project: newProject, write: writeFiles, deliver })
 // 换了会话才重置调度器
 async function sync() {
   await saves
@@ -124,7 +129,7 @@ const api: Api = {
     // 离开当前会话前停掉正在生成的回复
     // 清掉调度器，避免旧会话的发言或汇报落到新会话里
     const leaving = action === 'new' || action === 'undo' || action === 'open' && v !== db.session() || action === 'remove' && v.includes(db.session())
-    if (leaving) { chat.control('clear'); loaded = ''; await stopAndWait() }
+    if (leaving) { chat.control('clear'); work.reset(); loaded = ''; await stopAndWait() }
     await saves
     if (action === 'new') await db.create()
     else if (action === 'open') await db.open(v)
@@ -138,13 +143,16 @@ const api: Api = {
   send: (text, minutes, storm, host, files) => run(async () => {
     if (host === 'normal') {
       if (soloActive) throw new Error('上一条回复还没结束')
-      idle()
+      if (chat.storming()) throw new Error('讨论进行中，结束后再用常规模式')
+      if (work.active()) work.control('interrupt')
       chat.control('interrupt')
+      work.reset()
       await stopAndWait()
       return void await track(send(text, files))
     }
-    if (host === 'work') throw new Error('手机版暂不支持工作模式，请在顶部切换')
     await stopJob()
+    if (host === 'work') { chat.control('pause'); return void await work.send(text, files) }
+    work.reset()
     const style = host === 'toxic' || host === 'praise' ? host : undefined
     chat.send(text, minutes, !!storm, host && !style ? host : undefined, files, style)
   }),
@@ -171,9 +179,10 @@ const api: Api = {
   theme: () => ok(undefined),
   typing: v => run(async () => chat.setTyping(!!v)),
   control: cmd => run(async () => {
-    if (cmd === 'clear') return locked(async () => { chat.control('clear'); await stopAndWait(); await saves; await db.clear() })
+    if (cmd === 'clear') return locked(async () => { chat.control('clear'); work.reset(); await stopAndWait(); await saves; await db.clear() })
     // 常规模式的中断只停当前回复
     if (cmd === 'interrupt' && soloActive) return void stopChat()
+    if (work.active()) return work.control(cmd)
     chat.control(cmd)
   }),
   summary: () => ok(''),
@@ -186,7 +195,7 @@ const api: Api = {
   prices: () => ok([]),
   usage: () => ok({ limit: 0, total: 0, used: {}, cost: 0, unpriced: 0 }),
   ledger: () => ok({ days: {}, total: { tokens: 0, cost: 0, count: 0, since: '' } }),
-  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: no,
+  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: (path, body) => run(() => saveOne(path, body)),
   showReport: () => run(shareReport)
 }
 
