@@ -1,4 +1,4 @@
-// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸；
+// 手机版 window.api。支持常规模式、自由讨论、毒舌、夸夸、主持、风暴；
 // 会话、消息、角色存 SQLite
 import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
@@ -7,6 +7,7 @@ import { initialMembers } from './members'
 import { openDb } from './db'
 import { openDriver } from './driver'
 import { busy, maskSettings, reply, stopChat } from './chat'
+import { search, shareReport, writeReport } from './report'
 import { writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
 
@@ -24,6 +25,15 @@ let db: Awaited<ReturnType<typeof openDb>>
 // 正在生成的回复；清空和删除前要等它收尾
 let running: Promise<unknown> = Promise.resolve()
 const stopAndWait = async () => { stopChat(); await running.catch(() => {}) }
+// 只停常规回复和重新生成；群聊里插话不能打断正在发言的人或正在生成的汇报
+let jobs = 0
+const track = <T>(job: Promise<T>) => {
+  jobs++
+  running = job
+  return job.finally(() => { jobs-- })
+}
+const stopJob = async () => { if (jobs) await stopAndWait() }
+const idle = () => { if (chat.storming()) throw new Error('讨论进行中，结束后再试') }
 // 会话操作逐个执行，避免交错
 let queue: Promise<unknown> = Promise.resolve()
 const locked = <T>(work: () => Promise<T>) => {
@@ -37,10 +47,12 @@ let saves: Promise<unknown> = Promise.resolve()
 let loaded = ''
 let soloActive = false // 正在进行常规模式回复
 const chat = createScheduler({
-  speak: (id, history, onDelta, hint) => reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint)
+  speak: (id, history, onDelta, hint, storm) => reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint, storm === 'work' ? undefined : storm)
     .then(t => { emit({ type: 'link', ok: true, detail: '' }); return t })
     .catch(e => { if (/^(HTTP \d|网络错误|超时)/.test(e.message)) emit({ type: 'link', ok: false, detail: e.message.slice(0, 120) }); throw e }),
   abort: stopChat,
+  search,
+  report: writeReport,
   members: async () => {
     const { models } = await load()
     return (await db.active()).filter(id => models[id])
@@ -110,7 +122,9 @@ const api: Api = {
   store: (action, value) => run(() => locked(async () => {
     const v = value as any
     // 离开当前会话前停掉正在生成的回复
-    if (action === 'new' || action === 'open' && v !== db.session() || action === 'remove') { chat.control('interrupt'); await stopAndWait() }
+    // 清掉调度器，避免旧会话的发言或汇报落到新会话里
+    const leaving = action === 'new' || action === 'undo' || action === 'open' && v !== db.session() || action === 'remove' && v.includes(db.session())
+    if (leaving) { chat.control('clear'); loaded = ''; await stopAndWait() }
     await saves
     if (action === 'new') await db.create()
     else if (action === 'open') await db.open(v)
@@ -124,18 +138,18 @@ const api: Api = {
   send: (text, minutes, storm, host, files) => run(async () => {
     if (host === 'normal') {
       if (soloActive) throw new Error('上一条回复还没结束')
+      idle()
       chat.control('interrupt')
       await stopAndWait()
-      const job = send(text, files)
-      running = job
-      return void await job
+      return void await track(send(text, files))
     }
-    if (storm || host === 'work') throw new Error('手机版暂不支持主持、风暴和工作模式，请在顶部切换')
-    await stopAndWait()
+    if (host === 'work') throw new Error('手机版暂不支持工作模式，请在顶部切换')
+    await stopJob()
     const style = host === 'toxic' || host === 'praise' ? host : undefined
-    chat.send(text, minutes, false, undefined, files, style)
+    chat.send(text, minutes, !!storm, host && !style ? host : undefined, files, style)
   }),
   regen: (from, old, style, later = 0) => run(async () => {
+    idle()
     chat.control('pause')
     if (busy()) await stopAndWait()
     await saves
@@ -144,14 +158,13 @@ const api: Api = {
     const before: Parameters<typeof reply>[1] = target.before
     if (style && before.length) before[before.length - 1].style = style
     const job = reply(from, before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
-    running = job
-    const text = await job
+    const text = await track(job)
     if (!text) throw new Error('没有生成内容')
     await db.update(target.id, text)
     chat.replace(from, old, text, later)
     return text
   }),
-  fork: (from, text, later) => run(() => locked(async () => { chat.control('interrupt'); await stopAndWait(); await saves; await db.fork(from, text, later); await sync() })),
+  fork: (from, text, later) => run(() => locked(async () => { idle(); chat.control('interrupt'); await stopAndWait(); await saves; await db.fork(from, text, later); await sync() })),
   autoTitle: id => run(() => locked(() => db.autoTitle(id))),
   search: q => run(() => db.search(q)),
   onChat: cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
@@ -173,7 +186,8 @@ const api: Api = {
   prices: () => ok([]),
   usage: () => ok({ limit: 0, total: 0, used: {}, cost: 0, unpriced: 0 }),
   ledger: () => ok({ days: {}, total: { tokens: 0, cost: 0, count: 0, since: '' } }),
-  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: no, showReport: no
+  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: no,
+  showReport: () => run(shareReport)
 }
 
 export async function installMobileApi() {

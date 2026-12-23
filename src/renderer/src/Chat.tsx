@@ -269,7 +269,7 @@ export default function Chat({ session, title, members, initial, onSent, onSetti
       {items.length > seen && <button className="unread" onClick={toBottom}>↓ {items.length - seen} 条新消息</button>}
       <p className="status" aria-live="polite">{status.reason}
         {status.auth && <button onClick={onSettings}>去设置</button>}
-        {status.file && <button onClick={() => window.api.showReport()}>打开所在文件夹</button>}
+        {status.file && <button onClick={() => window.api.showReport()}>{/iPhone|iPad/.test(navigator.userAgent) ? '分享汇报' : '打开所在文件夹'}</button>}
         {!status.paused && input.trim() && '（你正在输入，下一条暂缓）'}</p>
       {party > 0 && (
         <div key={party} className="party" aria-hidden="true">

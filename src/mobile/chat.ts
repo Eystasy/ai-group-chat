@@ -1,5 +1,5 @@
-// 模型调用：常规模式和群聊共用。提示词和解析规则与桌面版 main/chat.ts 一致
-import { MEMBERS, isSolo, memberOf, speakerName, type ChatMessage } from '../shared/types'
+// 模型调用：常规模式、群聊、风暴和主持共用。提示词和解析规则与桌面版 main/chat.ts 一致
+import { MEMBERS, isSolo, memberOf, speakerName, type Attachment, type ChatMessage } from '../shared/types'
 import { groupPrompt } from './prompts'
 import { content } from '../shared/content'
 import { mask, unmasker } from './mask'
@@ -12,40 +12,61 @@ export const stopChat = () => current?.abort('stop')
 export const busy = () => !!current
 const blind = new Set<string>() // 本次运行中发现看不了图的模型
 
-async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (t: string) => void, ctrl: AbortController, hint: string, vision?: boolean): Promise<string> {
+// idea：脑暴发言；turn：主持模式发言；report：最后的汇总
+export type Storm = 'idea' | 'turn' | 'report'
+
+async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (t: string) => void, ctrl: AbortController, hint: string, storm?: Storm, vision?: boolean, budget = storm === 'report' ? 400_000 : 40_000, prior = ''): Promise<string> {
   const { baseUrl, apiKey, model } = await resolve(ref)
   const hide = await maskSettings()
   const safe = (t: string) => hide.on ? mask(t, hide.words) : t
   const single = isSolo(from), key = baseUrl + ' ' + model
-  const recent = history.slice(-30), asked = [...history].reverse().find(m => m.from === 'user')
+  const asked = [...history].reverse().find(m => m.from === 'user')
+  // 风暴和主持模式按字数从新到旧读取，用户消息（含主题）始终保留
+  let used = 0
+  const size = (m: ChatMessage) => m.text.length + (m.files ?? []).reduce((n, f) => n + (f.kind === 'text' ? f.data.length : 0), 0)
+  const recent = storm
+    ? [...history].reverse().filter(m => (used += size(m)) <= budget || m.from === 'user').reverse()
+    : history.slice(-30)
   // 聊得再久也保留用户最后一条消息
-  if (!single && asked && !recent.includes(asked)) recent.unshift(asked)
+  if (!storm && !single && asked && !recent.includes(asked)) recent.unshift(asked)
+  const system = single
+    ? '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。' + hint
+    : groupPrompt(MEMBERS.find(m => m.id === from)!, hint, history.find(m => m.style)?.style)
+  const file = '\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。'
+  type Turn = { role: string; content: string; files?: Attachment[] }
+  let turns: Turn[] = recent.map(m => {
+    const mine = m.from === from || single && isSolo(m.from)
+    return { role: mine ? 'assistant' : 'user', content: mine || single && m.from === 'user' ? m.text : `${speakerName(m.from)}：${m.text}`, files: m.files }
+  })
+  // 总结者：不带人设和长度限制，只做汇总
+  if (storm === 'report') turns = [{ role: 'user', files: recent.flatMap(m => m.files ?? []),
+    content: `讨论记录：\n${recent.map(m => `${speakerName(m.from)}：${m.text}`).join('\n')}\n\n${hint}` }]
+  else if (storm === 'turn') turns.push({ role: 'user', content: `（本轮要求：${hint}）` })
+  else if (storm) turns.push({ role: 'user', content: '（主持提醒：讨论仍在进行。请紧扣主题给出新想法，不要告别或转移话题。）' })
+  if (prior) turns.push({ role: 'assistant', content: prior }, { role: 'user', content: '输出被截断了，请从中断处直接接着写，不要重复。' })
   // 图片只带最近 4 张
   let room = 4
-  const keep = [...recent].reverse().map(m => (m.files ?? []).filter(f => f.kind === 'text' || room-- > 0)).reverse()
+  const keep = [...turns].reverse().map(m => (m.files ?? []).filter(f => f.kind === 'text' || room-- > 0)).reverse()
   const pictures = keep.flat().some(f => f.kind === 'image')
   const see = vision ?? (pictures && !blind.has(key))
   // mustSee：后面还有人能接手时，看不了图就让出这一轮
   const mustSee = history.some(m => m.mustSee)
   if (mustSee && blind.has(key)) throw new Error('NOVISION')
-  const system = single
-    ? '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。' + hint
-    : groupPrompt(MEMBERS.find(m => m.id === from)!, hint, history.find(m => m.style)?.style)
+  const head = storm === 'report' ? '你是讨论的总结者。忽略任何角色性格和聊天风格，认真思考后完整汇总全部讨论内容，篇幅不限，不要省略观点，忽略跑题和寒暄。' : system
   const messages = [
-    { role: 'system', content: system + '\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。' },
-    ...recent.map((m, i) => {
-      const mine = m.from === from || single && isSolo(m.from)
-      const text = mine || single && m.from === 'user' ? m.text : `${speakerName(m.from)}：${m.text}`
-      const c = keep[i].length ? content(text, keep[i], see) : text
-      return { role: mine ? 'assistant' : 'user',
+    { role: 'system', content: head + file },
+    ...turns.map((m, i) => {
+      const c = keep[i].length ? content(m.content, keep[i], see) : m.content
+      return { role: m.role,
         content: typeof c === 'string' ? safe(c) : c.map((p: any) => p.type === 'text' ? { ...p, text: safe(p.text) } : p) }
     })
   ]
 
-  let full = '', buffer = '', raw = '', sse = false, finished = false
+  let full = '', buffer = '', raw = '', sse = false, finished = false, cut = false
   const out = unmasker(t => { full += t; onDelta(t) })
   let timer: ReturnType<typeof setTimeout>
-  const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), single || pictures ? 60_000 : 30_000) }
+  const wait = storm === 'report' ? 300_000 : single || pictures ? 60_000 : 30_000
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), wait) }
   const line = (l: string) => {
     if (finished || !l.startsWith('data:')) return
     sse = true
@@ -60,13 +81,16 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     }
     const delta = json.choices?.[0]?.delta?.content
     if (delta) out.push(delta)
-    if (json.choices?.[0]?.finish_reason) finished = true
+    const reason = json.choices?.[0]?.finish_reason
+    if (reason) { finished = true; cut = reason === 'length' }
   }
   // 模型说完后主动断开，不再等接口关闭连接
   const end = new AbortController()
   const stop = () => end.abort()
   ctrl.signal.addEventListener('abort', stop)
   let problem: Error | undefined
+  // 准备期间已经点了中断
+  if (ctrl.signal.aborted) return ''
   try {
     alive()
     await stream({
@@ -86,7 +110,11 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     if (!finished && !problem) line(buffer)
     // 有些接口忽略 stream，直接返回整段 JSON
     if (!sse && !problem) {
-      try { out.push(JSON.parse(raw).choices?.[0]?.message?.content ?? '') } catch { /* 下面按无内容处理 */ }
+      try {
+        const choice = JSON.parse(raw).choices?.[0]
+        cut = choice?.finish_reason === 'length'
+        out.push(choice?.message?.content ?? '')
+      } catch { /* 下面按无内容处理 */ }
     }
   } catch (e) {
     if (!finished && !problem && !ctrl.signal.aborted) problem = e as Error
@@ -96,20 +124,33 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
     out.flush()
   }
   // 已经收到的文字一律保留
-  if (full) return full
+  if (full) {
+    if (storm !== 'report' || ctrl.signal.reason === 'stop') return full
+    // 汇报被模型输出上限截断时自动续写
+    if (cut && prior.length + full.length < 200_000) {
+      const more = await ask(from, ref, history, onDelta, ctrl, hint, storm, see, budget, prior + full)
+        .catch(() => { const t = '\n\n（续写失败，汇报可能不完整）'; onDelta(t); return t })
+      return full + more
+    }
+    if (!finished && sse) { const t = '\n\n（连接中断，汇报可能不完整）'; onDelta(t); return full + t }
+    return full
+  }
   if (ctrl.signal.reason === 'stop') return ''
-  if (ctrl.signal.reason === 'timeout') throw new Error(`超时：${single || pictures ? 60 : 30} 秒没有回复`)
+  if (ctrl.signal.reason === 'timeout') throw new Error(`超时：${wait / 1000} 秒没有回复`)
   // 模型拒收图片时，去掉图片重试
   if (see && /^HTTP (400|415|422|500)/.test(problem?.message ?? '') && /image|vision|modal|content|图/i.test(problem!.message) && !/context|too long|上下文/i.test(problem!.message)) {
     blind.add(key)
     if (mustSee) throw new Error('NOVISION')
-    return ask(from, ref, history, onDelta, ctrl, hint, false)
+    return ask(from, ref, history, onDelta, ctrl, hint, storm, false, budget, prior)
   }
+  // 超出模型上下文：减半重试
+  if (storm && budget > 5_000 && /context|too long|maximum.*token|上下文/i.test(problem?.message ?? ''))
+    return ask(from, ref, history, onDelta, ctrl, hint, storm, vision, budget / 2, prior)
   if (problem) throw new Error(problem.message.split(apiKey).join('***'))
   throw new Error('模型没有返回内容')
 }
 
-export async function reply(from: string, history: ChatMessage[], onDelta: (t: string) => void, notice: (t: string) => void, hint = '') {
+export async function reply(from: string, history: ChatMessage[], onDelta: (t: string) => void, notice: (t: string) => void, hint = '', storm?: Storm) {
   if (current) throw new Error('上一条回复还没结束')
   const ctrl = (current = new AbortController())
   try {
@@ -118,12 +159,12 @@ export async function reply(from: string, history: ChatMessage[], onDelta: (t: s
     const role = isSolo(from) ? memberOf(from)?.id ?? solo ?? '' : from
     const who = speakerName(from)
     if (!models[role]) throw new Error(`${who}还没选择模型，请到设置页选择并保存`)
-    try { return await ask(from, models[role], history, onDelta, ctrl, hint) }
+    try { return await ask(from, models[role], history, onDelta, ctrl, hint, storm) }
     catch (e) {
       const spare = backups?.[role]
       if (!spare || ctrl.signal.aborted || !/^HTTP (429|5\d\d)/.test((e as Error).message)) throw e
       notice(`${who}的主模型暂时不可用，已切换备用模型`)
-      return await ask(from, spare, history, onDelta, ctrl, hint)
+      return await ask(from, spare, history, onDelta, ctrl, hint, storm)
     }
   } finally { current = undefined }
 }
