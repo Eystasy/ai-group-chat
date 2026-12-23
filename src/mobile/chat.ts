@@ -2,6 +2,7 @@
 import { MEMBERS, isSolo, memberOf, speakerName, type Attachment, type ChatMessage } from '../shared/types'
 import { groupPrompt } from './prompts'
 import { content } from '../shared/content'
+import { CUT, uncut } from './draft'
 import { mask, unmasker } from './mask'
 import { load, readJson, resolve } from './settings'
 import { stream } from './stream'
@@ -45,7 +46,7 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
   type Turn = { role: string; content: string; files?: Attachment[] }
   let turns: Turn[] = recent.map(m => {
     const mine = m.from === from || single && isSolo(m.from)
-    return { role: mine ? 'assistant' : 'user', content: mine || single && m.from === 'user' ? m.text : `${speakerName(m.from)}：${m.text}`, files: m.files }
+    return { role: mine ? 'assistant' : 'user', content: mine || single && m.from === 'user' ? uncut(m.text) : `${speakerName(m.from)}：${uncut(m.text)}`, files: m.files }
   })
   if (memo) turns.unshift({ role: 'user', content: `（更早对话的摘要，供参考）\n${memo.text}` })
   // 总结者：不带人设和长度限制，只做汇总
@@ -79,7 +80,12 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
   const out = unmasker(t => { full += t; onDelta(t) })
   let timer: ReturnType<typeof setTimeout>
   const wait = storm === 'report' ? 300_000 : storm === 'work' ? 120_000 : single || pictures ? 60_000 : 30_000
-  const alive = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('timeout'), wait) }
+  const alive = () => {
+    clearTimeout(timer)
+    const due = Date.now() + wait
+    // App 在后台时定时器会停住，回到前台才触发：迟到太多就重新计时，不算超时
+    timer = setTimeout(() => Date.now() - due > 3000 ? alive() : ctrl.abort('timeout'), wait)
+  }
   const line = (l: string) => {
     if (finished || !l.startsWith('data:')) return
     sse = true
@@ -148,7 +154,14 @@ async function ask(from: string, ref: string, history: ChatMessage[], onDelta: (
   if (storm === 'work' && problem && !finished) throw new Error(problem.message.split(apiKey).join('***'))
   // 已经收到的文字一律保留
   if (full) {
-    if (storm !== 'report' && storm !== 'work' || ctrl.signal.reason === 'stop') return full
+    if (ctrl.signal.reason === 'stop') return full
+    if (storm !== 'report' && storm !== 'work') {
+      // 模型没说完连接就断了：标明是半截回答。用户自己点的中断不标
+      if (finished || !problem && ctrl.signal.reason !== 'timeout') return full
+      const t = '\n\n' + CUT
+      onDelta(t)
+      return full + t
+    }
     // 汇报和工作成果被模型输出上限截断时自动续写
     if (cut && prior.length + full.length < 200_000) {
       const more = await ask(from, ref, history, onDelta, ctrl, hint, storm, see, budget, prior + full)

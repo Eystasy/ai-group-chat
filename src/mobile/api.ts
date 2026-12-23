@@ -15,6 +15,7 @@ import { createWork } from '../main/work'
 import { hooks, openUsage, priceConfig, readLedger, reset, usage } from './usage'
 import { readJson, writeJson } from './settings'
 import { createScheduler } from '../main/scheduler'
+import { CUT, draft, recover } from './draft'
 
 const listeners = new Set<(event: ChatEvent) => void>()
 const testListeners = new Set<(p: TestProgress) => void>()
@@ -32,6 +33,8 @@ let driver: Driver
 let running: Promise<unknown> = Promise.resolve()
 const stopAndWait = async () => {
   stopChat()
+  // 会话被清空或删除时，草稿不能在下次启动时又冒出来
+  await draft.drop()
   await running.catch(() => {})
   // 群聊和工作模式的请求也要收尾，否则紧接着的新请求会被拒绝
   for (let i = 0; i < 60 && busy(); i++) await new Promise(r => setTimeout(r, 50))
@@ -59,7 +62,7 @@ let loaded = ''
 let soloActive = false // 正在进行常规模式回复
 let redoing = false // 重新生成时历史较短，不改已有摘要
 const speak = (id: string, history: Parameters<typeof reply>[1], onDelta: (t: string) => void, hint: string, storm?: Parameters<typeof reply>[5]) =>
-  reply(id, history, onDelta, t => emit({ type: 'notice', text: t }), hint, storm)
+  reply(id, history, busy() ? onDelta : draft.track(db.session(), id, onDelta), t => emit({ type: 'notice', text: t }), hint, storm)
     .then(t => { emit({ type: 'link', ok: true, detail: '' }); return t })
     .catch(e => { if (/^(HTTP \d|网络错误|超时)/.test(e.message)) emit({ type: 'link', ok: false, detail: e.message.slice(0, 120) }); throw e })
 const members = async () => {
@@ -70,9 +73,26 @@ const save = (from: string, text: string, files?: Parameters<Api['send']>[4]) =>
   const session = db.session()
   saves = saves.then(() => db.add(from, text, files, session)).catch(e => emit({ type: 'notice', text: `保存失败：${e.message}` }))
 }
-const chat = createScheduler({ speak, abort: stopChat, members, save, emit, search, report: writeReport })
+// 记下群聊和工作模式是否在跑；一条发言结束（已存库或丢弃）后删掉草稿
+const paused = { chat: true, work: true }
+const from = (who: keyof typeof paused) => (e: ChatEvent) => {
+  if (e.type === 'status') paused[who] = e.paused
+  if (e.type === 'end') saves = saves.then(() => draft.drop())
+  emit(e)
+}
+const chat = createScheduler({ speak, abort: stopChat, members, save, emit: from('chat'), search, report: writeReport })
 // 工作模式与桌面版是同一份代码
-const work = createWork({ speak, abort: stopChat, members, save, emit, project: newProject, write: writeFiles, deliver })
+const work = createWork({ speak, abort: stopChat, members, save, emit: from('work'), project: newProject, write: writeFiles, deliver })
+// 切到后台：先存草稿；群聊和工作模式暂停，回来后由用户点“继续”。正在说的这条不打断
+function leave() {
+  void draft.flush()
+  const who = work.active() ? 'work' : 'chat'
+  if (paused[who]) return
+  if (who === 'work') work.control('pause')
+  else chat.control('pause')
+  paused[who] = true
+  emit({ type: 'status', paused: true, reason: '切到后台，已暂停，点“继续”接着进行' })
+}
 // 换了会话才重置调度器
 async function sync() {
   await saves
@@ -93,7 +113,8 @@ async function send(text: string, files: Parameters<Api['send']>[4]) {
   let answer = ''
   soloActive = true
   try {
-    answer = await reply(who, history, t => emit({ type: 'delta', id, text: t }), t => emit({ type: 'notice', text: t }))
+    const show = (t: string) => emit({ type: 'delta', id, text: t })
+    answer = await reply(who, history, busy() ? show : draft.track(session, who, show), t => emit({ type: 'notice', text: t }))
     if (answer) emit({ type: 'link', ok: true, detail: '' })
   } catch (e) {
     emit({ type: 'link', ok: false, detail: (e as Error).message.slice(0, 120) })
@@ -102,6 +123,7 @@ async function send(text: string, files: Parameters<Api['send']>[4]) {
     soloActive = false
     emit({ type: 'end', id, text: answer })
     if (answer) await db.add(who, answer, [], session)
+    await draft.drop()
   }
 }
 
@@ -178,6 +200,7 @@ const api: Api = {
     const job = reply(from, before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
     const text = await track(job).finally(() => { redoing = false })
     if (!text) throw new Error('没有生成内容')
+    if (text.endsWith(CUT)) throw new Error('重新生成中断了，已保留原来的回答')
     await db.update(target.id, text)
     await db.dropSummary()
     chat.replace(from, old, text, later)
@@ -230,10 +253,11 @@ export async function installMobileApi() {
   driver = await openDriver()
   db = await openDb(driver, await initialMembers())
   await openUsage(driver)
+  await recover(db).catch(() => {})
   hooks.notice = text => emit({ type: 'notice', text })
   chatHooks.recap = async (history, ref, signal) => redoing ? undefined : recap(db, history, ref, signal, hooks.notice)
   window.api = api
   // 自动备份只在打开和回到前台时检查
   setTimeout(backupNow, 3_000)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void backupNow() })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else void backupNow() })
 }
