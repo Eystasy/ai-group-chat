@@ -59,3 +59,26 @@
 .m .m-dialog > div { width: 100%; max-width: 340px; max-height: 80vh; overflow: auto; box-sizing: border-box; padding: 16px; border-radius: 14px; background: var(--card); }
 .m .m-dialog h2 { margin: 0 0 8px; font-size: 17px; }
 .m .m-dialog button { display: block; width: 100%; min-height: 42px; margin-top: 8px; }
+
+/* 字体：西文和数字用系统字体，中文用苹方；手机上整体加大一号 */
+:root.m { font-family: -apple-system, "PingFang SC", system-ui, sans-serif; font-size: 16px; -webkit-font-smoothing: antialiased; }
+.m header h1 { font-size: 18px; font-weight: 600; }
+.m header select, .m header button, .m header .pill { height: 36px; font-size: 15px; }
+.m .msg small { font-size: 13px; }
+.m .messages .msg small { font-size: .82em; }
+.m .status { font-size: 14px; }
+.m .tools > button.primary { font-size: 16px; }
+.m aside h2 { font-size: 20px; }
+.m aside button.new { min-height: 44px; font-size: 16px; }
+.m aside .row .name { min-height: 46px; font-size: 16px; }
+.m aside .list-head, .m aside h3 { font-size: 13px; }
+.m aside .search input { font-size: 16px; }
+
+/* 模式菜单。上面给顶栏按钮定了固定高度，菜单里的两行选项要放开 */
+.m .menu { max-height: calc(100vh - var(--top) - var(--bottom) - 116px); max-height: calc(100dvh - var(--top) - var(--bottom) - 116px); padding: 8px; border-radius: 16px; overscroll-behavior: contain; }
+.m .menu .group + .group { margin-top: 8px; padding-top: 4px; }
+.m .menu small { padding: 8px 10px 6px; font-size: 13px; }
+.m header .menu button { align-items: center; gap: 12px; height: auto; min-height: 58px; margin-bottom: 4px; padding: 8px 12px; border-radius: 12px; line-height: 1.35; }
+.m .menu i { width: 30px; flex: none; font-size: 23px; text-align: center; }
+.m .menu b { font-size: 17px; font-weight: 600; }
+.m .menu em { margin-top: 3px; font-size: 14px; }

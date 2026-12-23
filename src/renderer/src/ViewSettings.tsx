@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 
 export interface View { font: string; size: number; bg: 'default' | 'color' | 'image'; color: string; image: string }
-const DEFAULT: View = { font: '', size: 14, bg: 'default', color: '#f3ead7', image: '' }
+// 手机上默认字号大一些
+const DEFAULT: View = { font: '', size: 'Capacitor' in window ? 16 : 14, bg: 'default', color: '#f3ead7', image: '' }
 const FONTS = [['默认', ''], ['微软雅黑', '"Microsoft YaHei", "PingFang SC"'], ['宋体', 'SimSun, "Songti SC", serif'],
   ['黑体', 'SimHei, "Heiti SC"'], ['楷体', 'KaiTi, "Kaiti SC", serif'], ['仿宋', 'FangSong, STFangsong, serif'],
   ['等线', 'DengXian, "PingFang SC"'], ['等宽', 'Consolas, "Cascadia Mono", monospace']]
