@@ -9,7 +9,8 @@ const config: CapacitorConfig = {
     webContentsDebuggingEnabled: true
   },
   plugins: {
-    Keyboard: { resize: 'native' as never }
+    Keyboard: { resize: 'native' as never },
+    CapacitorSQLite: { iosIsEncryption: false }
   }
 }
 

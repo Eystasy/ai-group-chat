@@ -1,10 +1,12 @@
 // 手机版 window.api。设置、连接测试和常规模式聊天是真实功能；
-// 会话和消息只在内存里，关闭 App 就清空
-import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type State, type TestProgress } from '../shared/types'
+// 会话、消息、角色存 SQLite
+import { MEMBERS, type Api, type ChatEvent, type Member, type Result, type TestProgress } from '../shared/types'
 import { deleteCustom, getSettings, load, saveCustom, saveSettings, setSolo } from './settings'
 import { linkCheck, listModels, testModels } from './llm'
-import { loadMembers, saveMember } from './members'
-import { busy, maskSettings, reply, stopChat, type Message } from './chat'
+import { initialMembers } from './members'
+import { openDb } from './db'
+import { openDriver } from './driver'
+import { busy, maskSettings, reply, stopChat } from './chat'
 import { writeJson } from './settings'
 
 const listeners = new Set<(event: ChatEvent) => void>()
@@ -17,13 +19,38 @@ const run = async <T>(work: () => Promise<T>): Promise<Result<T>> => {
   catch (e) { return { ok: false, error: (e as Error).message } }
 }
 let nextId = 1000
-let history: Message[] = []
-let session = 'demo', started = Date.now()
+let db: Awaited<ReturnType<typeof openDb>>
+// 正在生成的回复；清空和删除前要等它收尾
+let running: Promise<unknown> = Promise.resolve()
+const stopAndWait = async () => { stopChat(); await running.catch(() => {}) }
+// 会话操作逐个执行，避免交错
+let queue: Promise<unknown> = Promise.resolve()
+const locked = <T>(work: () => Promise<T>) => {
+  const next = queue.then(work, work)
+  queue = next.catch(() => {})
+  return next
+}
 
-function state(): State {
-  const members = [...MEMBERS]
-  const ids = members.filter(m => m.enabled && !m.deleted).map(m => m.id).slice(0, 6)
-  return { members, sessions: [{ id: session, name: '临时会话', members: ids, time: started }], current: session, messages: [...history] }
+async function send(text: string, files: Parameters<Api['send']>[4]) {
+  const { current: role } = await soloRoles()
+  if (!role) throw new Error('还没有角色选择模型，请到设置页选择并保存')
+  const who = 'ai:' + role, session = db.session()
+  await db.add('user', text, files, session)
+  emit({ type: 'user', id: nextId++, text, files })
+  const history = await db.messages(session)
+  const id = nextId++
+  emit({ type: 'start', id, from: who })
+  let answer = ''
+  try {
+    answer = await reply(role, history, t => emit({ type: 'delta', id, text: t }), t => emit({ type: 'notice', text: t }))
+    if (answer) emit({ type: 'link', ok: true, detail: '' })
+  } catch (e) {
+    emit({ type: 'link', ok: false, detail: (e as Error).message.slice(0, 120) })
+    throw e
+  } finally {
+    emit({ type: 'end', id, text: answer })
+    if (answer) await db.add(who, answer, [], session)
+  }
 }
 
 // 可选的回答角色：启用中且已选模型
@@ -50,42 +77,47 @@ const api: Api = {
     const id = normal ? (await soloRoles()).current : MEMBERS.find(m => m.enabled && !m.deleted && models[m.id])?.id
     return linkCheck(id ? models[id] : undefined)
   }),
-  store: (action, value) => run(async () => {
-    if (action === 'member') await saveMember(value as Member)
-    if (action === 'new') { stopChat(); history = []; started = Date.now(); session = 'demo-' + started }
-    return state()
-  }),
+  store: (action, value) => run(() => locked(async () => {
+    const v = value as any
+    // 离开当前会话前停掉正在生成的回复
+    if (action === 'new' || action === 'open' && v !== db.session() || action === 'remove') await stopAndWait()
+    if (action === 'new') await db.create()
+    else if (action === 'open') await db.open(v)
+    else if (action === 'rename') await db.rename(v.id, String(v.name))
+    else if (action === 'remove') await db.remove(v)
+    else if (action === 'undo') await db.undo()
+    else if (action === 'toggle') await db.toggle(v)
+    else if (action === 'member') await db.saveMember(value as Member)
+    return db.state()
+  })),
   send: (text, _minutes, _storm, host, files) => run(async () => {
     if (host !== 'normal') throw new Error('手机版目前只支持常规模式，请在顶部切换')
     if (busy()) throw new Error('上一条回复还没结束')
-    const { current: role } = await soloRoles()
-    if (!role) throw new Error('还没有角色选择模型，请到设置页选择并保存')
-    const who = 'ai:' + role, list = history
-    list.push({ from: 'user', text, files, time: Date.now() })
-    emit({ type: 'user', id: nextId++, text, files })
-    const id = nextId++
-    emit({ type: 'start', id, from: who })
-    let answer = ''
-    try {
-      answer = await reply(role, [...list], t => emit({ type: 'delta', id, text: t }), t => emit({ type: 'notice', text: t }))
-      if (answer) emit({ type: 'link', ok: true, detail: '' })
-    } catch (e) {
-      emit({ type: 'link', ok: false, detail: (e as Error).message.slice(0, 120) })
-      throw e
-    } finally {
-      emit({ type: 'end', id, text: answer })
-      if (answer) list.push({ from: who, text: answer, time: Date.now() })
-    }
+    const job = send(text, files)
+    running = job
+    await job
   }),
+  regen: (from, old, _style, later = 0) => run(async () => {
+    if (busy()) throw new Error('上一条回复还没结束')
+    const target = await db.find(from, old, later)
+    if (!target) throw new Error('找不到这条消息')
+    const job = reply(from.replace(/^ai:/, ''), target.before, () => {}, t => emit({ type: 'notice', text: t }), '请重新回答，换个角度，不要和上次重复。')
+    running = job
+    const text = await job
+    if (!text) throw new Error('没有生成内容')
+    await db.update(target.id, text)
+    return text
+  }),
+  fork: (from, text, later) => run(() => locked(async () => { await stopAndWait(); await db.fork(from, text, later) })),
+  autoTitle: id => run(() => locked(() => db.autoTitle(id))),
+  search: q => run(() => db.search(q)),
   onChat: cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
   theme: () => ok(undefined),
   typing: () => ok(undefined),
   control: cmd => run(async () => {
-    if (cmd === 'interrupt' || cmd === 'clear') stopChat()
-    if (cmd === 'clear') history = []
+    if (cmd === 'interrupt') stopChat()
+    if (cmd === 'clear') await locked(async () => { await stopAndWait(); await db.clear() })
   }),
-  autoTitle: () => ok(false),
-  search: () => ok([]),
   summary: () => ok(''),
   summaryConfig: () => ok({ on: false, limit: 40, model: '' }),
   maskConfig: v => run(async () => {
@@ -96,10 +128,10 @@ const api: Api = {
   prices: () => ok([]),
   usage: () => ok({ limit: 0, total: 0, used: {}, cost: 0, unpriced: 0 }),
   ledger: () => ok({ days: {}, total: { tokens: 0, cost: 0, count: 0, since: '' } }),
-  addOllama: no, regen: no, vote: no, fork: no, reset: no, exportData: no, importData: no, saveFile: no, showReport: no
+  addOllama: no, vote: no, reset: no, exportData: no, importData: no, saveFile: no, showReport: no
 }
 
 export async function installMobileApi() {
-  await loadMembers()
+  db = await openDb(await openDriver(), await initialMembers())
   window.api = api
 }

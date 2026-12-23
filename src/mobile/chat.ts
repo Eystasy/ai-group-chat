@@ -1,18 +1,18 @@
 // 常规模式：一问一答。提示词和解析规则与桌面版 main/chat.ts 一致
-import { MEMBERS, isSolo, speakerName, type Attachment } from '../shared/types'
+import { isSolo, speakerName } from '../shared/types'
 import { content } from '../shared/content'
 import { mask, unmasker } from './mask'
 import { load, readJson, resolve } from './settings'
 import { stream } from './stream'
 
-export interface Message { from: string; text: string; time: number; files?: Attachment[] }
+import type { Message } from './db'
 export const maskSettings = () => readJson('mask', { on: true, words: [] as string[] })
 
 let current: AbortController | undefined
 export const stopChat = () => current?.abort('stop')
 export const busy = () => !!current
 
-async function ask(ref: string, history: Message[], onDelta: (t: string) => void, ctrl: AbortController) {
+async function ask(ref: string, history: Message[], onDelta: (t: string) => void, ctrl: AbortController, hint: string) {
   const { baseUrl, apiKey, model } = await resolve(ref)
   const hide = await maskSettings()
   const safe = (t: string) => hide.on ? mask(t, hide.words) : t
@@ -21,7 +21,7 @@ async function ask(ref: string, history: Message[], onDelta: (t: string) => void
   let room = 4
   const keep = [...recent].reverse().map(m => (m.files ?? []).filter(f => f.kind === 'text' || room-- > 0)).reverse()
   const messages = [
-    { role: 'system', content: '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。' },
+    { role: 'system', content: '你是一个乐于助人的 AI 助手。直接、准确地回答用户的问题，篇幅按问题需要决定。\n需要交付文件时，用代码块给出完整内容并标注路径：```语言 path=文件名。' + hint },
     ...recent.map((m, i) => {
       const text = m.from === 'user' || isSolo(m.from) ? m.text : `${speakerName(m.from)}：${m.text}`
       const c = keep[i].length ? content(text, keep[i], true) : text
@@ -91,17 +91,17 @@ async function ask(ref: string, history: Message[], onDelta: (t: string) => void
   throw new Error('模型没有返回内容')
 }
 
-export async function reply(role: string, history: Message[], onDelta: (t: string) => void, notice: (t: string) => void) {
+export async function reply(role: string, history: Message[], onDelta: (t: string) => void, notice: (t: string) => void, hint = '') {
   if (current) throw new Error('上一条回复还没结束')
   const ctrl = (current = new AbortController())
   try {
     const { models, backups } = await load()
-    try { return await ask(models[role], history, onDelta, ctrl) }
+    try { return await ask(models[role], history, onDelta, ctrl, hint) }
     catch (e) {
       const spare = backups?.[role]
       if (!spare || ctrl.signal.aborted || !/^HTTP (429|5\d\d)/.test((e as Error).message)) throw e
       notice(`${speakerName(role)}的主模型暂时不可用，已切换备用模型`)
-      return await ask(spare, history, onDelta, ctrl)
+      return await ask(spare, history, onDelta, ctrl, hint)
     }
   } finally { current = undefined }
 }
